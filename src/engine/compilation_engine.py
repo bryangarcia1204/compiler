@@ -116,12 +116,21 @@ class CompilationEngine:
         language = self.detector.detect(file_path)
 
         # ── 3. DELEGAR EN ESTRATEGIA ──
-        strategy = CompilerRegistry.get(name)
+        # Obtener estrategia y extensiones
+        strategy, extensions = CompilerRegistry.get_with_extensions(name)
+
         if strategy:
             log.debug(f"[CompilationEngine] Usando estrategia para: {name}")
-            return strategy.build_command(
+            # Obtener comando base
+            cmd, cwd, post_actions = strategy.build_command(
                 file_path, output_path, extra_args, output_type, release_mode, target
             )
+            # Aplicar extensiones secuencialmente
+            for ext in extensions:
+                cmd, cwd, post_actions, env = ext.modify_build_command(
+                    name, file_path, cmd, output_path, extra_args, output_type, release_mode, target
+                )
+            return cmd, cwd, post_actions
 
         # ── 4. VERIFICAR SI .compilador TIENE UN COMANDO DEFINIDO ──
         if self.config and language:

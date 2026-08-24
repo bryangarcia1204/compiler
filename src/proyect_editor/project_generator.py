@@ -9,6 +9,7 @@ import os
 from typing import Any, Counter, Dict, Optional
 
 from ..compilers.registry import CompilerRegistry
+from ..compilers.extensions.registry import ExtensionRegistry
 from ..utils import logger
 from ..utils.ai_client import AIClient
 from .template_loader import TemplateLoader
@@ -105,17 +106,32 @@ class ProjectGenerator:
         if targets is None:
             targets = ["native"]
 
-        # Obtener todas las estrategias registradas (builtins + plugins)
+        # Obtener estrategia para el lenguaje
         all_strategies = CompilerRegistry.get_all()
+        for strategy_class in all_strategies.values():
+            strategy = strategy_class()
+            # Verificar si soporta las extensiones del proyecto
+            ext = "." + language if language else ""
+            if ext in strategy.supported_extensions:
+                strategya = strategy
+                if hasattr(strategy, "generate_config_files"):
+                    files = strategy.generate_config_files(project_info, targets[0] if targets else 'native')
+                else:
+                    files = {}
 
-        for target in targets:
-            for strategy_class in all_strategies.values():
-                strategy = strategy_class()
-                # Verificar si soporta las extensiones del proyecto
-                ext = "." + language if language else ""
-                if ext in strategy.supported_extensions:
-                    if hasattr(strategy, "generate_config_files"):
-                        return strategy.generate_config_files(project_info, target)
+        # Aplicar extensiones para generar archivos adicionales
+        extensions = ExtensionRegistry.get_for_strategy(strategya.tool_name if strategya else '')
+        for ext in extensions:
+            if hasattr(ext, 'modify_config_files'):
+                extra_files = ext.modify_config_files(
+                    strategy.tool_name if strategy else '',
+                    project_info,
+                    targets[0] if targets else 'native'
+                )
+                files.update(extra_files)
+
+        if files:
+            return files
 
         return self._generate_with_templates(language, project_name, project_type, project_info)
 
