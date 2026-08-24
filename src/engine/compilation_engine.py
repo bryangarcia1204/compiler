@@ -122,7 +122,7 @@ class CompilationEngine:
         if strategy:
             log.debug(f"[CompilationEngine] Usando estrategia para: {name}")
             # Obtener comando base
-            cmd, cwd, post_actions, env = strategy.build_command(
+            cmd, cwd, post_actions = strategy.build_command(
                 file_path, output_path, extra_args, output_type, release_mode, target
             )
             # Aplicar extensiones secuencialmente
@@ -130,7 +130,7 @@ class CompilationEngine:
                 cmd, cwd, post_actions, env = ext.modify_build_command(
                     name, file_path, cmd, output_path, extra_args, output_type, release_mode, target
                 )
-            return cmd, cwd, post_actions, env
+            return cmd, cwd, post_actions
 
         # ── 4. VERIFICAR SI .compilador TIENE UN COMANDO DEFINIDO ──
         if self.config and language:

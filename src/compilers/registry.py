@@ -6,6 +6,7 @@ from typing import Dict, Optional, Type, List, Tuple
 
 from .base import CompilerStrategy
 from .extensions.registry import ExtensionRegistry
+from .extensions.base import CompilerExtension
 
 class CompilerRegistry:
     _strategies: Dict[str, Type[CompilerStrategy]] = {}
@@ -25,7 +26,7 @@ class CompilerRegistry:
         return None
 
     @classmethod
-    def get_with_extensions(cls, tool_name: str) -> Tuple[Optional[CompilerStrategy], List]:
+    def get_with_extensions(cls, tool_name: str) -> Tuple[Optional[CompilerStrategy], List[CompilerExtension]]:
         """Obtiene la estrategia y las extensiones aplicables."""
         strategy = cls.get(tool_name)
         if not strategy:
@@ -45,8 +46,8 @@ class CompilerRegistry:
 
         # Cargar estrategias builtin
         try:
-            from . import builtin
-            for module_info in pkgutil.iter_modules(builtin.__path__, prefix='src.compilers.builtin.'):
+            from . import built_in
+            for module_info in pkgutil.iter_modules(built_in.__path__, prefix='src.compilers.built_in.'):
                 module = importlib.import_module(module_info.name)
                 if hasattr(module, 'STRATEGY_CLASS'):
                     cls.register(module.STRATEGY_CLASS)

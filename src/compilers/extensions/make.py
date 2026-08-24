@@ -14,7 +14,7 @@ class MakeExtension(CompilerExtension):
 
     def can_apply_to(self, strategy_name: str) -> bool:
         # Se aplica a estrategias de C/C++
-        return strategy_name in ["gcc", "g++", "clang"]
+        return strategy_name in ["g++", "clang"]
 
     def modify_build_command(
         self,

@@ -13,7 +13,7 @@ class CMakeExtension(CompilerExtension):
         return "Usa CMake para compilar proyectos C/C++"
 
     def can_apply_to(self, strategy_name: str) -> bool:
-        return strategy_name in ["gcc", "g++", "clang"]
+        return strategy_name in ["g++", "clang"]
 
     def modify_build_command(
         self,
