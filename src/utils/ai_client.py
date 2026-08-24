@@ -63,9 +63,9 @@ class AIClient:
             "api_key_env": "HIGGING_API_KEY",
             "local": False,
         },
-        "tinyllama": {
+        "qwen-code": {
             "base_url": None,
-            "default_model": "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf",
+            "default_model": "qwen2.5-coder-1.5b-instruct-q3_k_m.gguf",
             "api_key_env": None,
             "local": True,
         },
@@ -118,7 +118,7 @@ class AIClient:
 
     def _init_client(self):
         """Inicializa el cliente según el proveedor."""
-        if self.provider == "tinyllama":
+        if self.provider == "qwen-code":
             self._init_tinyllama()
         else:
             self._init_openai_client()
@@ -197,7 +197,7 @@ class AIClient:
             return None
 
         try:
-            if self.provider == "tinyllama":
+            if self.provider == "qwen-code":
                 return self._chat_tinyllama(messages, temperature, max_tokens)
             else:
                 return self._chat_openai(messages, model, temperature, max_tokens, **kwargs)

@@ -336,8 +336,8 @@ class ProjectGeneratorDialog(QMainWindow):
         }
         self.model_edit.setText(default_models.get(provider, ""))
 
-        # Si es TinyLlama, mostrar un mensaje sobre la ruta del modelo
-        if provider == "TinyLlama":
+        # Si es Qwen-Code, mostrar un mensaje sobre la ruta del modelo
+        if provider == "Qwen-Code":
             self.api_edit.setPlaceholderText("No se requiere API key")
             self.api_edit.setEnabled(False)
             self.api_edit.setEchoMode(QLineEdit.Normal)
