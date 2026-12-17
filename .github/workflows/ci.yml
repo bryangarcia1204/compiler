@@ -66,6 +66,10 @@ jobs:
       # ── PRUEBAS UNITARIAS (sin GUI ni integración) ──
       - name: Run unit tests
         timeout-minutes: 10
+        env:
+          QT_QPA_PLATFORM: offscreen
+          # En Linux hay compiladores: saltarse esas pruebas cuenta como fallo
+          REQUIRE_COMPILERS: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           pytest tests/ -v --cov=src --cov-report=xml --cov-report=term
 
@@ -107,14 +111,14 @@ jobs:
         run: |
           pip install flake8 black isort autoflake mypy pylint
 
-      - name: Auto-format (isort + black)
+      - name: Check format (isort + black)
         run: |
-          isort src/ --profile black --line-length 100
-          black src/ --line-length 100
+          isort --check-only --diff src/
+          black --check --diff src/
 
-      - name: Remove unused imports/variables
+      - name: Check unused imports/variables
         run: |
-          autoflake --in-place --remove-all-unused-imports --remove-unused-variables --recursive src/
+          autoflake --check --remove-all-unused-imports --remove-unused-variables --recursive src/
 
       - name: Run flake8
         run: flake8 src/ --max-line-length=100 --count --statistics
@@ -138,18 +142,33 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0 libfontconfig1 libdbus-1-3 libxkbcommon0
+
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install pyinstaller
 
       - name: Build C++ extension
         run: python setup.py build_ext --inplace
 
       - name: Test PyInstaller build
         run: |
-          pyinstaller --onefile --windowed --name compilador src/main.py
-          ls dist/ || dir dist\\
+          pyinstaller --onefile --windowed --name compilador --add-data "src:src" --collect-submodules src compilador_gui.py
+          ls dist/
+
+      - name: Smoke test (el ejecutable arranca)
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          # 124 = timeout lo detuvo, es decir, seguía abierto sin fallar
+          code=0
+          timeout 20 ./dist/compilador || code=$?
+          test "$code" -eq 124
 
       - name: Upload build artifact (optional)
         uses: actions/upload-artifact@v4

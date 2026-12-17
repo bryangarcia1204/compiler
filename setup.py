@@ -28,39 +28,43 @@ setup(
     name='compilador_profesional',
     version='1.0.0',
     description='Compilador/Empaquetador con GUI profesional',
-    long_description=open('README.md', encoding='utf-8').read() if os.path.exists('README.md') else '',
+    long_description=open('readme.md', encoding='utf-8').read() if os.path.exists('readme.md') else '',
     long_description_content_type='text/markdown',
     author='Brayan M.',
     author_email='bgarciaguibert@gmail.com',
     url='https://github.com/bryangarcia1204/compiler',
     license='MIT',
 
-    packages=find_packages(),
+    packages=find_packages(include=['src', 'src.*']),
+    package_data={'src.proyect_editor': ['project_templates/*.json']},
     ext_modules=[cpp_module],
 
     install_requires=[
         'PyQt5>=5.15',
-        'pybind11>=3.1',
+        'QScintilla>=2.14',
+        'openai>=3.1',
+        'python-dotenv>=1.2',
+        'pyyaml>=6.0',
+        'tomli>=2.4; python_version < "3.11"',
+        'watchdog>=6.0',
     ],
 
     entry_points={
         'console_scripts': [
             'compilador = src.main:main',
-            'compilador-cli = src.cli:main',
+            'compilador-cli = src.cli.cli:main',
         ]
     },
 
     include_package_data=True,
     zip_safe=False,
-    python_requires='>=3.8',
+    python_requires='>=3.10',
 
     classifiers=[
         'Development Status :: 4 - Beta',
         'Intended Audience :: Developers',
         'License :: OSI Approved :: MIT License',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.8',
-        'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',

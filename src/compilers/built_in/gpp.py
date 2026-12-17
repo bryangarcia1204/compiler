@@ -3,7 +3,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...utils.target_manager import TargetManager
-from ..base import CompilerStrategy
+from ..base import CompilerStrategy, static_library_paths
 
 
 class GPPStrategy(CompilerStrategy):
@@ -25,6 +25,7 @@ class GPPStrategy(CompilerStrategy):
         target: str = "native",
     ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
         extra_args = extra_args or []
+        post_actions = []
         cmd = ["g++"]
         out = output_path or os.path.splitext(file_path)[0]
 
@@ -53,10 +54,13 @@ class GPPStrategy(CompilerStrategy):
             out = out + (".obj" if os.name == "nt" else ".o")
         elif output_type == "pyd":
             out = out + (".pyd" if os.name == "nt" else ".so")
+        elif output_type in ("a", "lib"):
+            out, lib_path = static_library_paths(out)
+            post_actions = [("archive", (out, lib_path))]
 
         if output_type in ("dll", "so", "dylib", "pyd"):
             cmd.append("-shared")
-        if output_type in ("obj",):
+        if output_type in ("obj", "o", "a", "lib"):
             cmd.append("-c")
 
         if release_mode:
@@ -67,7 +71,7 @@ class GPPStrategy(CompilerStrategy):
         cmd.extend(["-o", out, file_path])
         if extra_args:
             cmd.extend(extra_args)
-        return cmd, None, []
+        return cmd, None, post_actions
 
     def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
         """

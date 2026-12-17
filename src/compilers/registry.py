@@ -9,6 +9,9 @@ class CompilerRegistry:
     _strategies: Dict[str, Type[CompilerStrategy]] = {}
     _loaded = False
 
+    # Nombres que usa el detector y que no coinciden con el tool_name de la estrategia
+    _ALIASES = {"rustc": "rust", "cargo": "rust", "node.js": "node"}
+
     @classmethod
     def register(cls, strategy_class: Type[CompilerStrategy]) -> None:
         instance = strategy_class()
@@ -17,10 +20,25 @@ class CompilerRegistry:
     @classmethod
     def get(cls, tool_name: str) -> Optional[CompilerStrategy]:
         cls._load_all()
-        strategy_class = cls._strategies.get(tool_name.lower())
+        name = tool_name.lower()
+        strategy_class = cls._strategies.get(name) or cls._strategies.get(
+            cls._ALIASES.get(name, "")
+        )
         if strategy_class:
             return strategy_class()
         return None
+
+    @classmethod
+    def unregister(cls, strategy_class: Type[CompilerStrategy]) -> None:
+        """Quita una estrategia, por ejemplo al desactivar su plugin."""
+        cls._strategies.pop(strategy_class().tool_name.lower(), None)
+
+    @staticmethod
+    def _inactive_plugin_ids() -> set:
+        # Import diferido: plugins_market depende de este módulo
+        from ..plugins_market.plugin_registry import PluginRegistry
+
+        return {p.id for p in PluginRegistry().get_all_plugins() if not p.active}
 
     @classmethod
     def get_all(cls) -> Dict[str, Type[CompilerStrategy]]:
@@ -49,9 +67,12 @@ class CompilerRegistry:
         try:
             from . import plugins
 
+            inactive = cls._inactive_plugin_ids()
             for module_info in pkgutil.iter_modules(
                 plugins.__path__, prefix="src.compilers.plugins."
             ):
+                if module_info.name.rsplit(".", 1)[-1] in inactive:
+                    continue
                 module = importlib.import_module(module_info.name)
                 if hasattr(module, "STRATEGY_CLASS"):
                     cls.register(module.STRATEGY_CLASS)

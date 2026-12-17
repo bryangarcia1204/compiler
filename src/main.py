@@ -38,6 +38,7 @@ from .detector.compiler_detector import CompilerDetector
 from .detector.language_detector import LanguageDetector
 from .engine.compilation_engine import CompilationEngine
 from .utils import logger as logger
+from .utils.args import split_args
 from .utils.argument_suggester import ArgumentSuggester
 from .utils.error_parser import ErrorParser
 from .utils.output_types import OUTPUT_TYPE_MAP
@@ -123,7 +124,15 @@ class CompileWorker(QThread):
     finished = pyqtSignal(dict)
 
     def __init__(
-        self, engine, file_path, tool, output_path, extra_args, output_type, release_mode=False
+        self,
+        engine,
+        file_path,
+        tool,
+        output_path,
+        extra_args,
+        output_type,
+        release_mode=False,
+        target="native",
     ):
         super().__init__()
         self.engine = engine
@@ -137,6 +146,7 @@ class CompileWorker(QThread):
         self._stdout_buffer = []
         self._stderr_buffer = []
         self.release_mode = release_mode
+        self.target = target
 
     def run(self):
         try:
@@ -148,10 +158,11 @@ class CompileWorker(QThread):
                     self.extra_args,
                     self.output_type,
                     self.release_mode,
+                    self.target,
                 )
             elif self.action == "package":
                 cmd, cwd, post_actions = self.engine.build_package_command(
-                    self.file_path, self.tool, self.output_path, self.extra_args
+                    self.file_path, self.tool, self.output_path, self.extra_args, self.target
                 )
             else:
                 self.finished.emit(
@@ -222,8 +233,14 @@ class CompileWorker(QThread):
 
             output_file = self.output_path
             if returncode == 0 and post_actions:
-                self.engine._perform_post_actions(post_actions, cwd=cwd)
+                errors = self.engine._perform_post_actions(post_actions, cwd=cwd)
+                if errors:
+                    returncode = -1
+                    stderr_text = "\n".join(filter(None, [stderr_text, *errors]))
                 for a in post_actions:
+                    if a[0] == "archive":
+                        output_file = a[1][1]
+                        break
                     if a[0] in ("cargo_move", "jar", "wheel_move"):
                         output_file = a[1]
                         break
@@ -279,6 +296,9 @@ class CompileWorker(QThread):
 
 # ========== VENTANA PRINCIPAL ==========
 class MainWindow(QMainWindow):
+    # watchdog avisa desde otro hilo: la señal lleva el aviso al hilo de la interfaz
+    config_changed = pyqtSignal(object)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Compilador/Empaquetador Profesional")
@@ -295,7 +315,11 @@ class MainWindow(QMainWindow):
         self.output_type_map = OUTPUT_TYPE_MAP
         self.worker = None
         self.config = load_config()
-        self.compilation_engine = CompilationEngine(self.config.get("last_file"))
+        last_file = self.config.get("last_file")
+        self.compilation_engine = CompilationEngine(
+            os.path.dirname(last_file) if last_file else None
+        )
+        self.config_changed.connect(self._on_config_changed)
         self.detecting_tools = False  # Para evitar detecciones concurrentes
         self.compilador_config = None
         self._load_compilador_for_project()
@@ -347,7 +371,7 @@ class MainWindow(QMainWindow):
                 if config and config.config_path.exists():
                     self.compilador_config = config
                     # Iniciar vigilancia
-                    config.watch(self._on_config_changed)
+                    config.watch(self.config_changed.emit)
                     log.info(f"[MainWindow] .compilador cargado desde {directory}")
                     return
         except Exception as e:
@@ -837,9 +861,11 @@ class MainWindow(QMainWindow):
                 from .config.compilador_config import CompiladorConfig
 
                 config = CompiladorConfig(project_dir, auto_create=True)
+                if self.compilador_config:
+                    self.compilador_config.stop_watch()
                 self.compilador_config = config
                 self.compilation_engine.config = config
-                config.watch(self._on_config_changed)
+                config.watch(self.config_changed.emit)
                 log.info(f"[MainWindow] .compilador creado/cargado en {project_dir}")
             except Exception as e:
                 log.debug(f"[MainWindow] Error con .compilador: {e}")
@@ -927,7 +953,11 @@ class MainWindow(QMainWindow):
 
         output_path = self.output_path_edit.text().strip() or None
         extra_args_str = self.extra_args_edit.text().strip()
-        extra_args = extra_args_str.split() if extra_args_str else []
+        try:
+            extra_args = split_args(extra_args_str)
+        except ValueError as e:
+            QMessageBox.warning(self, "Argumentos no válidos", str(e))
+            return
         release_mode = self.release_checkbox.isChecked()
         tool_name = (self.selected_tool.get("name") or "").lower()
         if release_mode and tool_name == "go":
@@ -967,8 +997,6 @@ class MainWindow(QMainWindow):
         self.stop_button.setEnabled(True)
         self.action_button.setText("Procesando...")
         target = self.target_combo.currentText()
-        if target == "native":
-            target = "native"
 
         self.worker = CompileWorker(
             self.compilation_engine,
@@ -978,6 +1006,7 @@ class MainWindow(QMainWindow):
             extra_args,
             output_code,
             release_mode=release_mode,
+            target=target,
         )
         if action == "package":
             self.worker.action = "package"
@@ -1057,6 +1086,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.save_current_config()
+        if self.compilador_config:
+            self.compilador_config.stop_watch()
         if hasattr(self, "worker") and self.worker and self.worker.isRunning():
             try:
                 self.worker.terminate()

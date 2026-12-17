@@ -20,6 +20,8 @@ from ..plugins_market.plugin_manager import PluginManager
 from ..proyect_editor.project_analyzer import ProjectAnalyzer
 from ..proyect_editor.project_generator import ProjectGenerator
 from ..utils import logger
+from ..utils.args import split_args
+from ..utils.file_utils import write_with_backup
 from ..utils.output_types import OUTPUT_TYPE_MAP
 
 log = logger.Logger()
@@ -62,7 +64,7 @@ def main():
     parser_analyze.add_argument(
         "--provider",
         default="plataformia",
-        help="Proveedor de IA (plataformia, deepseek, openai, groq, tinyllama)",
+        help="Proveedor de IA (plataformia, deepseek, openai, groq, huggingface, qwen-code)",
     )
     parser_analyze.add_argument("--model", help="Modelo de IA a usar")
     parser_analyze.add_argument("--api-key", help="API Key para el proveedor de IA")
@@ -410,9 +412,10 @@ def plugin_info(args):
 
 def plugin_create(args):
     """Crea un nuevo plugin desde una plantilla."""
-    from pathlib import Path
-
     name = args.name
+    if not name.isidentifier():
+        print(f"❌ Nombre no válido: '{name}'. Usa letras, números y guiones bajos.")
+        return
     languages = [lang.strip() for lang in args.languages.split(",") if lang.strip()]
 
     if not languages:
@@ -422,7 +425,7 @@ def plugin_create(args):
     template = PluginLoader.create_plugin_template(name, languages)
 
     # Guardar en el directorio de plugins
-    plugins_dir = Path(__file__).parent / "compilers" / "plugins"
+    plugins_dir = PluginLoader.PLUGINS_DIR
     plugins_dir.mkdir(parents=True, exist_ok=True)
 
     filepath = plugins_dir / f"{name}.py"
@@ -439,14 +442,11 @@ def plugin_create(args):
 
     print(f"✅ Plugin '{name}' creado en {filepath}")
 
-    # Preguntar si instalar
-    response = input("¿Deseas instalar el plugin ahora? (s/N): ").strip().lower()
-    if response == "s":
-        manager = PluginManager()
-        if manager.install_plugin(name):
-            print(f"✅ Plugin '{name}' instalado y cargado.")
-        else:
-            print(f"❌ No se pudo instalar el plugin '{name}'.")
+    # Ya está en la carpeta de plugins: comprobar que carga
+    if PluginLoader.load_plugin_by_id(name):
+        print(f"✅ Plugin '{name}' cargado correctamente.")
+    else:
+        print(f"❌ El plugin '{name}' no se pudo cargar.")
 
 
 # ── COMANDOS DE PROYECTO ──
@@ -575,10 +575,10 @@ def generate_files(args):
     for filename, content in files.items():
         filepath = os.path.join(directory, filename)
         try:
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(content)
+            backup = write_with_backup(filepath, content)
             saved += 1
+            if backup:
+                print(f"📄 Copia del anterior: {backup}")
             print(f"✅ Guardado: {filepath}")
         except Exception as e:
             print(f"❌ Error guardando {filename}: {e}", file=sys.stderr)
@@ -652,15 +652,24 @@ def enhance_files(args):
     for filename, content in files.items():
         filepath = os.path.join(directory, filename)
         try:
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(content)
+            backup = write_with_backup(filepath, content)
             saved += 1
+            if backup:
+                print(f"📄 Copia del anterior: {backup}")
             print(f"✅ Guardado: {filepath}")
         except Exception as e:
             print(f"❌ Error guardando {filename}: {e}", file=sys.stderr)
 
     print(f"\n✅ {saved} archivos mejorados guardados en: {directory}")
+
+
+def _parse_extra_args(text):
+    """Divide los argumentos de --args; termina con un mensaje claro si no son válidos."""
+    try:
+        return split_args(text)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def compile_file(args):
@@ -701,7 +710,11 @@ def compile_file(args):
             import subprocess
 
             result = subprocess.run(
-                cmd_from_config.split(), cwd=project_dir, capture_output=True, text=True, env=env
+                split_args(cmd_from_config),
+                cwd=project_dir,
+                capture_output=True,
+                text=True,
+                env=env,
             )
             if result.returncode == 0:
                 print("✅ Compilación exitosa.")
@@ -731,7 +744,7 @@ def compile_file(args):
         print(f"Herramienta autodetectada: {tool.get('name')}")
 
     # 2. Preparar argumentos
-    extra_args = args.args.split() if args.args else []
+    extra_args = _parse_extra_args(args.args)
     output_type = args.type
 
     # Validar output_type
@@ -828,7 +841,7 @@ def package_file(args):
         print(f"Empaquetador autodetectado: {tool.get('name')}")
 
     # 2. Preparar argumentos
-    extra_args = args.args.split() if args.args else []
+    extra_args = _parse_extra_args(args.args)
 
     # 3. Empaquetar
     engine = CompilationEngine()
@@ -871,6 +884,7 @@ def build_project(args):
         env = os.environ.copy()
         env.update(config.get_env_vars())
 
+        executed = 0
         for step in steps:
             language = step.get("language")
             command = step.get("command")
@@ -879,13 +893,19 @@ def build_project(args):
                 import subprocess
 
                 result = subprocess.run(
-                    command.split(), cwd=directory, capture_output=True, text=True, env=env
+                    split_args(command), cwd=directory, capture_output=True, text=True, env=env
                 )
                 if result.returncode != 0:
                     print(f"❌ Falló el paso {language}: {result.stderr}", file=sys.stderr)
                     sys.exit(1)
+                executed += 1
                 if result.stdout:
                     print(result.stdout)
+            else:
+                print(f"  ⚠️  {language}: sin comando definido, paso omitido", file=sys.stderr)
+        if not executed:
+            print("❌ Ningún paso de .compilador tiene un comando que ejecutar.", file=sys.stderr)
+            sys.exit(1)
         print("✅ Build completado exitosamente.")
         sys.exit(0)
 

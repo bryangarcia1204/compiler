@@ -9,6 +9,7 @@ from typing import Optional
 from ..compilers.registry import CompilerRegistry
 from ..detector.language_detector import LanguageDetector
 from ..utils import logger
+from ..utils.args import split_args
 
 log = logger.Logger()
 
@@ -65,7 +66,7 @@ class CompilationEngine:
                     f"[CompilationEngine] Usando comando desde .compilador para {language.get('language')}: {config_cmd}"
                 )
                 # Dividir el comando y reemplazar placeholders
-                cmd_parts = config_cmd.split()
+                cmd_parts = split_args(config_cmd)
                 cmd_parts = [p.replace("{file}", file_path) for p in cmd_parts]
                 if output_path:
                     cmd_parts = [p.replace("{output}", output_path) for p in cmd_parts]
@@ -131,7 +132,7 @@ class CompilationEngine:
                     f"[CompilationEngine] Usando comando desde .compilador para {language.get('language')}: {config_cmd}"
                 )
                 # Dividir el comando y reemplazar placeholders
-                cmd_parts = config_cmd.split()
+                cmd_parts = split_args(config_cmd)
                 cmd_parts = [p.replace("{file}", file_path) for p in cmd_parts]
                 if output_path:
                     cmd_parts = [p.replace("{output}", output_path) for p in cmd_parts]
@@ -182,9 +183,35 @@ class CompilationEngine:
                 out = out + (".pyd" if os.name == "nt" else ".so")
             if output_type in ("dll", "so", "dylib", "pyd"):
                 cmd.append("-shared")
-            if output_type in ("obj",):
+            if output_type in ("obj", "o"):
                 cmd.append("-c")
-            cmd.extend([out, "-o", file_path])
+            # Nunca escribir encima del archivo fuente
+            if os.path.abspath(out) == os.path.abspath(file_path):
+                out += ".out"
+            command = os.path.splitext(os.path.basename(tool["command"]))[0].lower()
+            if command == "cl":
+                # MSVC no usa -o ni -shared
+                if output_type in ("obj", "o"):
+                    cmd = [tool["command"], "/nologo", "/c", file_path, f"/Fo:{out}"]
+                else:
+                    cmd = [tool["command"], "/nologo", file_path, f"/Fe:{out}"]
+                    if output_type in ("dll", "so", "dylib", "pyd"):
+                        cmd.insert(2, "/LD")
+            elif command == "zig":
+                if file_path.endswith(".zig"):
+                    sub = "build-exe"
+                    if output_type in ("dll", "so", "dylib", "pyd"):
+                        sub = "build-lib"
+                    elif output_type in ("obj", "o"):
+                        sub = "build-obj"
+                    cmd = [tool["command"], sub, file_path, f"-femit-bin={out}"]
+                    if sub == "build-lib":
+                        cmd.append("-dynamic")
+                else:
+                    cmd.insert(1, "cc" if file_path.endswith(".c") else "c++")
+                    cmd.extend([file_path, "-o", out])
+            else:
+                cmd.extend([file_path, "-o", out])
             if extra_args:
                 cmd.extend(extra_args)
             return cmd, None, post_actions
@@ -234,7 +261,8 @@ class CompilationEngine:
             return -1, "", f"Error al ejecutar comando: {e}"
 
     def _perform_post_actions(self, post_actions, cwd=None):
-        """Ejecuta acciones posteriores (idéntico a tu original)."""
+        """Ejecuta acciones posteriores. Devuelve la lista de errores (vacía si todo fue bien)."""
+        errors = []
         for action in post_actions:
             kind = action[0]
             try:
@@ -249,11 +277,25 @@ class CompilationEngine:
                     if candidates:
                         src = sorted(candidates, key=os.path.getmtime)[-1]
                         shutil.move(src, dest)
+                    else:
+                        errors.append("Cargo no generó ningún ejecutable en 'target'.")
+                elif kind == "archive":
+                    obj_path, lib_path = action[1]
+                    if not shutil.which("ar"):
+                        errors.append("No se encontró 'ar' para crear la librería estática.")
+                        continue
+                    result = subprocess.run(
+                        ["ar", "rcs", lib_path, obj_path], capture_output=True, text=True, cwd=cwd
+                    )
+                    if result.returncode != 0:
+                        errors.append(f"No se pudo crear {lib_path}: {result.stderr}")
                 elif kind == "jar":
                     jar_path = action[1]
                     class_dir = action[2] or os.path.dirname(jar_path)
                     if shutil.which("jar"):
-                        subprocess.run(["jar", "cf", jar_path, "-C", class_dir, "."])
+                        result = subprocess.run(["jar", "cf", jar_path, "-C", class_dir, "."])
+                        if result.returncode != 0:
+                            errors.append(f"No se pudo crear {jar_path}.")
                     else:
                         shutil.make_archive(os.path.splitext(jar_path)[0], "zip", class_dir)
                         zipname = os.path.splitext(jar_path)[0] + ".zip"
@@ -283,6 +325,8 @@ class CompilationEngine:
                         shutil.move(src, dst)
             except Exception as e:
                 log.error(f"Post action failed: {e}")
+                errors.append(f"Falló la acción '{kind}': {e}")
+        return errors
 
     def compile(
         self,
@@ -315,13 +359,18 @@ class CompilationEngine:
         returncode, stdout, stderr = self._run_subprocess(cmd, cwd=cwd, timeout=timeout)
 
         if returncode == 0 and post_actions:
-            self._perform_post_actions(post_actions, cwd)
+            errors = self._perform_post_actions(post_actions, cwd)
+            if errors:
+                returncode = -1
+                stderr = "\n".join(filter(None, [stderr, *errors]))
 
         output_file = output_path
         if not output_file and post_actions:
             for a in post_actions:
                 if a[0] == "cargo_move":
                     output_file = a[1]
+                elif a[0] == "archive":
+                    output_file = a[1][1]
                 elif a[0] == "jar":
                     output_file = a[1]
                 elif a[0] == "wheel_move":
@@ -355,7 +404,10 @@ class CompilationEngine:
         returncode, stdout, stderr = self._run_subprocess(cmd, cwd=cwd, timeout=timeout)
 
         if returncode == 0 and post_actions:
-            self._perform_post_actions(post_actions, cwd=cwd)
+            errors = self._perform_post_actions(post_actions, cwd=cwd)
+            if errors:
+                returncode = -1
+                stderr = "\n".join(filter(None, [stderr, *errors]))
 
         output_file = output_path
         if not output_file and post_actions:

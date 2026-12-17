@@ -3,6 +3,7 @@
 Cliente para comunicarse con el marketplace de plugins.
 """
 
+import hashlib
 import json
 import urllib.error
 import urllib.request
@@ -85,16 +86,38 @@ class MarketClient:
             return None
 
         # Intentar descargar desde la URL del plugin
+        content = None
         download_url = info.get("download_url")
         if download_url:
+            if not download_url.lower().startswith("https://"):
+                log.error(f"[MarketClient] {plugin_id}: solo se permiten descargas por HTTPS")
+                return None
             try:
                 with urllib.request.urlopen(download_url, timeout=10) as response:
-                    return response.read().decode("utf-8")
+                    content = response.read().decode("utf-8")
             except Exception as e:
                 log.error(f"[MarketClient] Error descargando {plugin_id}: {e}")
 
         # Fallback: usar el contenido embebido
-        return info.get("content")
+        if content is None:
+            content = info.get("content")
+        if content is None or not self._verify_hash(plugin_id, content, info.get("sha256")):
+            return None
+        return content
+
+    @staticmethod
+    def _verify_hash(plugin_id: str, content: str, expected: Optional[str]) -> bool:
+        """Comprueba el SHA-256 publicado en el registro del marketplace."""
+        if not expected:
+            log.warning(
+                f"[MarketClient] {plugin_id} no publica 'sha256': no se puede verificar su código"
+            )
+            return True
+        actual = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if actual != expected.lower():
+            log.error(f"[MarketClient] El SHA-256 de {plugin_id} no coincide. No se instala.")
+            return False
+        return True
 
     def refresh(self) -> None:
         """Fuerza la recarga del repositorio."""

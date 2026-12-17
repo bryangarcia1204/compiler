@@ -1,7 +1,7 @@
 # src/ai_client.py
 """
 Cliente unificado para servicios de IA.
-Soporta: PlataformIA, DeepSeek, OpenAI, Groq, y TinyLlama (local)
+Soporta: PlataformIA, DeepSeek, OpenAI, Groq, HuggingFace y modelos GGUF locales (Qwen)
 """
 
 import json
@@ -71,6 +71,9 @@ class AIClient:
         },
     }
 
+    # Nombres antiguos que se siguen aceptando
+    PROVIDER_ALIASES = {"tinyllama": "qwen-code", "qwen": "qwen-code"}
+
     def __init__(
         self,
         provider: str = "plataformia",
@@ -78,7 +81,7 @@ class AIClient:
         base_url: Optional[str] = None,
         model: Optional[str] = None,
         model_path: Optional[str] = None,
-        n_ctx: int = 4096,
+        n_ctx: int = 8192,
         n_threads: int = 4,
         verbose: bool = False,
     ):
@@ -86,27 +89,33 @@ class AIClient:
         Inicializa el cliente de IA.
 
         Args:
-            provider: Proveedor a usar (plataformia, deepseek, openai, groq, tinyllama)
-            api_key: API Key (no necesaria para TinyLlama)
+            provider: Proveedor a usar (plataformia, deepseek, openai, groq, huggingface, qwen-code)
+            api_key: API Key (no necesaria para modelos locales)
             base_url: URL base de la API (opcional)
             model: Nombre del modelo (opcional)
-            model_path: Ruta al archivo .gguf para TinyLlama
-            n_ctx: Contexto para TinyLlama
-            n_threads: Hilos para TinyLlama
-            verbose: Verbosidad para TinyLlama
+            model_path: Ruta al archivo .gguf del modelo local
+            n_ctx: Contexto del modelo local
+            n_threads: Hilos del modelo local
+            verbose: Verbosidad del modelo local
         """
         self.provider = provider.lower()
-        self.api_key = api_key or os.getenv(self.PROVIDERS[self.provider]["api_key_env"])
+        self.provider = self.PROVIDER_ALIASES.get(self.provider, self.provider)
+        if self.provider not in self.PROVIDERS:
+            raise ValueError(
+                f"Proveedor de IA desconocido: '{provider}'. Opciones: {', '.join(self.PROVIDERS)}"
+            )
+        key_env = self.PROVIDERS[self.provider]["api_key_env"]
+        self.api_key = api_key or (os.getenv(key_env) if key_env else None)
         self.base_url = base_url or self.PROVIDERS[self.provider]["base_url"]
         self.model = model or self.PROVIDERS[self.provider]["default_model"]
         self.is_local = self.PROVIDERS[self.provider].get("local", False)
 
-        # Configuración específica para TinyLlama
-        self.model_path = model_path or os.getenv(
-            "TINYLLAMA_PATH",
-            os.path.join(
-                os.path.dirname(__file__), "module", "qwen2.5-coder-1.5b-instruct-q3_k_m.gguf"
-            ),
+        # Modelo local: argumento, variable de entorno o carpeta models/
+        self.model_path = (
+            model_path
+            or os.getenv("QWEN_PATH")
+            or os.getenv("TINYLLAMA_PATH")
+            or os.path.join("models", self.model)
         )
         self.n_ctx = n_ctx
         self.n_threads = n_threads
@@ -118,8 +127,8 @@ class AIClient:
 
     def _init_client(self):
         """Inicializa el cliente según el proveedor."""
-        if self.provider == "qwen-code":
-            self._init_tinyllama()
+        if self.is_local:
+            self._init_local()
         else:
             self._init_openai_client()
 
@@ -139,8 +148,8 @@ class AIClient:
         except Exception as e:
             log.error(f"[AIClient] Error inicializando cliente {self.provider}: {e}")
 
-    def _init_tinyllama(self):
-        """Inicializa cliente local con TinyLlama."""
+    def _init_local(self):
+        """Inicializa el modelo local con llama-cpp-python."""
         if not LLAMA_CPP_AVAILABLE:
             log.error(
                 "[AIClient] llama-cpp-python no está instalado. Instala con: pip install llama-cpp-python"
@@ -148,24 +157,19 @@ class AIClient:
             return
 
         if not os.path.exists(self.model_path):
-            log.error(f"[AIClient] Modelo Qwen no encontrado en: {self.model_path}")
-            log.info(
-                "[AIClient] Descarga el modelo desde: https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF"
+            log.error(
+                f"[AIClient] Modelo local no encontrado en: {self.model_path}. "
+                "Indica la ruta al archivo .gguf en la variable QWEN_PATH."
             )
             return
 
         try:
             self.client = Llama(
                 model_path=self.model_path,
-                n_ctx=8192,  # Contexto máximo para archivos grandes
-                n_threads=4,
-                verbose=False,
+                n_ctx=self.n_ctx,
+                n_threads=self.n_threads,
+                verbose=self.verbose,
                 seed=42,  # Resultados deterministas
-                repeat_penalty=1.1,  # Evita repeticiones
-                temperature=0.1,  # Baja para código preciso
-                top_p=0.9,
-                top_k=40,
-                stop=["</s>", "User:", "Assistant:"],
             )
             log.info(f"[AIClient] Qwen cargado correctamente desde: {self.model_path}")
         except Exception as e:
@@ -197,8 +201,8 @@ class AIClient:
             return None
 
         try:
-            if self.provider == "qwen-code":
-                return self._chat_tinyllama(messages, temperature, max_tokens)
+            if self.is_local:
+                return self._chat_local(messages, temperature, max_tokens)
             else:
                 return self._chat_openai(messages, model, temperature, max_tokens, **kwargs)
 
@@ -217,49 +221,16 @@ class AIClient:
         )
         return response.choices[0].message.content
 
-    def _chat_tinyllama(self, messages, temperature, max_tokens):
-        """Método específico para TinyLlama."""
-        prompt = self._format_messages_for_llama(messages)
-
-        log.debug(f"[TinyLlama] Prompt (primeros 300 chars): {prompt}")
-
-        response = self.client(
-            prompt,
+    def _chat_local(self, messages, temperature, max_tokens):
+        """Chat con el modelo local, usando la plantilla incluida en el propio GGUF."""
+        response = self.client.create_chat_completion(
+            messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
-            stop=["</s>", "User:", "Assistant:", "\n\n", "###"],
-            echo=False,
+            top_p=0.9,
+            repeat_penalty=1.1,  # Evita repeticiones
         )
-
-        result = response["choices"][0]["text"].strip()
-        log.debug(f"[TinyLlama] Respuesta (primeros 300 chars): {result}")
-        return result
-
-    def _format_messages_for_llama(self, messages: List[Dict[str, str]]) -> str:
-        """
-        Convierte mensajes al formato que espera TinyLlama.
-
-        TinyLlama usa el formato:
-        <|system|> contenido
-        <|user|> contenido
-        <|assistant|>
-        """
-        formatted = ""
-        for msg in messages:
-            role = msg.get("role", "user")
-            content = msg.get("content", "")
-
-            if role == "system":
-                formatted += f"<|system|>\n{content}\n"
-            elif role == "user":
-                formatted += f"<|user|>\n{content}\n"
-            elif role == "assistant":
-                formatted += f"<|assistant|>\n{content}\n"
-
-        # Añadir el final para que la IA empiece a generar
-        formatted += "<|assistant|>\n"
-
-        return formatted
+        return (response["choices"][0]["message"]["content"] or "").strip()
 
     def generate_code(
         self, prompt: str, context: str = "", language: str = "python"
@@ -350,9 +321,9 @@ Incluye: tipo de proyecto, archivos de configuración necesarios, recomendacione
         if not self.client:
             return False
 
-        # Para TinyLlama, verificar que el modelo está cargado
-        if self.provider == "tinyllama":
-            return LLAMA_CPP_AVAILABLE and os.path.exists(self.model_path)
+        # Un modelo local no necesita API key: si hay cliente, está cargado
+        if self.is_local:
+            return True
 
         # Para APIs, verificar que hay API key
         return bool(self.api_key)

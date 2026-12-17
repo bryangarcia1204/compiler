@@ -1,5 +1,17 @@
+import os
 from abc import ABC, abstractmethod
 from typing import Any, List, Optional, Tuple
+
+
+def static_library_paths(out: str) -> Tuple[str, str]:
+    """Devuelve (objeto, librería) para generar una librería estática a partir de `out`."""
+    root, ext = os.path.splitext(out)
+    if ext.lower() in (".a", ".lib"):
+        lib = out
+    else:
+        root = out
+        lib = out + (".lib" if os.name == "nt" else ".a")
+    return root + (".obj" if os.name == "nt" else ".o"), lib
 
 
 class CompilerStrategy(ABC):

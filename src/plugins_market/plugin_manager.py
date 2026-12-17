@@ -3,6 +3,7 @@
 Gestor de plugins: instalación, desinstalación, actualización.
 """
 
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Type
@@ -28,6 +29,10 @@ class PluginManager:
         """
         Instala un plugin desde el marketplace.
         """
+        if not self._is_valid_id(plugin_id):
+            log.error(f"[PluginManager] ID de plugin no válido: {plugin_id!r}")
+            return False
+
         # Verificar si ya está instalado
         if self.registry.is_installed(plugin_id):
             log.warning(f"[PluginManager] Plugin {plugin_id} ya está instalado.")
@@ -95,8 +100,46 @@ class PluginManager:
 
         return True
 
+    def install_local_plugin(self, plugin_id: str, code: str) -> bool:
+        """Guarda y carga un plugin escrito por el usuario. Si no carga, lo elimina."""
+        if not self._is_valid_id(plugin_id):
+            log.error(f"[PluginManager] ID de plugin no válido: {plugin_id!r}")
+            return False
+        plugin_file = self.PLUGINS_DIR / f"{plugin_id}.py"
+        if plugin_file.exists():
+            log.error(f"[PluginManager] Ya existe un plugin llamado {plugin_id}.")
+            return False
+
+        plugin_file.write_text(code, encoding="utf-8")
+        strategy = PluginLoader.load_from_file(plugin_file)
+        if not strategy:
+            plugin_file.unlink()
+            return False
+
+        self.registry.add_plugin(
+            PluginMetadata(
+                id=plugin_id,
+                name=plugin_id,
+                version="0.0.1",
+                description="Plugin creado localmente",
+                author="Local",
+                installed_at=datetime.now().isoformat(),
+                status=PluginStatus.INSTALLED,
+                strategy_class=strategy.__name__,
+            )
+        )
+        return self.load_plugin(plugin_id)
+
+    @staticmethod
+    def _is_valid_id(plugin_id: str) -> bool:
+        """El ID se usa como nombre de archivo: no puede contener rutas."""
+        return re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", plugin_id or "") is not None
+
     def uninstall_plugin(self, plugin_id: str) -> bool:
         """Desinstala un plugin."""
+        if not self._is_valid_id(plugin_id):
+            log.error(f"[PluginManager] ID de plugin no válido: {plugin_id!r}")
+            return False
         if not self.registry.is_installed(plugin_id):
             log.warning(f"[PluginManager] Plugin {plugin_id} no está instalado.")
             return False
@@ -108,6 +151,8 @@ class PluginManager:
                     f"[PluginManager] No se puede desinstalar {plugin_id}, depende de {p.name}."
                 )
                 return False
+
+        PluginLoader.unload_plugin(plugin_id)
 
         # Eliminar el archivo
         plugin_file = self.PLUGINS_DIR / f"{plugin_id}.py"
@@ -135,6 +180,11 @@ class PluginManager:
             log.info(f"[PluginManager] Plugin {plugin_id} ya está actualizado.")
             return True
 
+        # Comprobar que la nueva versión se puede descargar antes de borrar la actual
+        if not self.market.download_plugin(plugin_id, latest):
+            log.error(f"[PluginManager] No se pudo descargar {plugin_id} {latest}.")
+            return False
+
         # Desinstalar versión anterior
         if not self.uninstall_plugin(plugin_id):
             return False
@@ -157,6 +207,7 @@ class PluginManager:
         """Desactiva un plugin."""
         if not self.registry.is_installed(plugin_id):
             return False
+        PluginLoader.unload_plugin(plugin_id)
         return self.registry.set_active(plugin_id, False)
 
     def load_all_plugins(self) -> int:

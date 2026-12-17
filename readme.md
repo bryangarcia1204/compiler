@@ -4,7 +4,7 @@
 [![Release](https://github.com/bryangarcia1204/compiler/actions/workflows/release.yml/badge.svg)](https://github.com/bryangarcia1204/compiler/releases)
 [![codecov](https://codecov.io/gh/bryangarcia1204/compiler/branch/main/graph/badge.svg)](https://codecov.io/gh/bryangarcia1204/compiler)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python Versions](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](https://www.python.org/downloads/)
+[![Python Versions](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](https://www.python.org/downloads/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](https://github.com/bryangarcia1204/compiler)
 
 > **Aplicación de escritorio y CLI** que detecta automáticamente compiladores, intérpretes y empaquetadores instalados en tu sistema, permitiéndote compilar o empaquetar archivos fuente en múltiples formatos con solo unos clics.(Todavía está en desarrollo)
@@ -25,7 +25,7 @@
 - ✅ **Generador de proyectos con IA**: analiza tu proyecto, detecta su estructura y genera automáticamente los archivos de configuración (Makefiles, Cargo.toml, pyproject.toml, etc.).
 - ✅ **Mejora de archivos con IA**: mejora y completa archivos de configuración existentes usando IA local o en la nube.
 - ✅ **Persistencia de proyectos**: guarda el estado del análisis y los archivos generados para retomar el trabajo en cualquier momento.
-- ✅ **Soporte para modelos locales**: integración con TinyLlama para usar IA sin conexión.
+- ✅ **Soporte para modelos locales**: integración con Qwen2.5-Coder (GGUF) para usar IA sin conexión.
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### Requisitos previos
 
-- **Python 3.8 o superior**
+- **Python 3.10 o superior**
 - **Compilador C++** con soporte para C++11 (GCC, Clang o MSVC).
 - **CMake** (opcional, solo si se compila el módulo C++ manualmente).
 
@@ -70,11 +70,13 @@ source venv/bin/activate   # Linux/macOS
 # Instalar el paquete en modo editable
 pip install -e .
 ```
-**Nota**: `--no-build-isolation` evita conflictos con el módulo C++ durante el desarrollo.
+**Nota**: para compilar el módulo C++ en Linux necesitas las cabeceras de Python
+(`python3-devel` en Fedora, `python3-dev` en Debian/Ubuntu).
 
 ## Compilación del módulo C++
 
-El módulo C++ se compila automáticamente durante la instalación con `pip install -e .`.
+El módulo C++ es opcional al ejecutar desde el código fuente: si no está compilado, la detección
+se hace en Python. Se compila automáticamente durante la instalación con `pip install -e .`.
 Si deseas compilarlo manualmente (por ejemplo, para depuración):
 ```bash
 python setup.py build_ext --inplace
@@ -127,8 +129,8 @@ compilador-cli list-tools
 # Análisis básico
 compilador-cli analyze ./mi_proyecto
 
-# Análisis con IA (usando TinyLlama local)
-compilador-cli analyze ./mi_proyecto --ai --provider tinyllama
+# Análisis con IA (usando el modelo local Qwen)
+compilador-cli analyze ./mi_proyecto --ai --provider qwen-code
 
 # Guardar el análisis en JSON
 compilador-cli analyze ./mi_proyecto --ai --output analysis.json
@@ -203,7 +205,7 @@ class MiLangStrategy(CompilerStrategy):
         return ['.ml']
 
     def build_command(self, file_path, output_path=None, extra_args=None,
-                      output_type='exe', release_mode=False):
+                      output_type='exe', release_mode=False, target='native'):
         extra_args = extra_args or []
         cmd = ['milang', 'build']
         if output_path:
@@ -236,13 +238,13 @@ El proyecto incluye soporte para IA (local y en la nube) para analizar proyectos
 
 ## Configuración de IA
 
-Para usar IA, necesitas configurar tu API key (para servicios en la nube) o descargar el modelo TinyLlama.
+Para usar IA, necesitas configurar tu API key (para servicios en la nube) o descargar un modelo local.
 
 #### **Qwen** (local, gratuito):
 
 * Descarga el modelo desde Hugging Face.
 
-* Coloca el archivo ``qwen2.5-Coder-1.5B-Instruct.Q4_K_M.gguf`` en ``models/``.
+* Coloca el archivo ``qwen2.5-Coder-1.5B-Instruct.Q4_K_M.gguf`` donde quieras e indica su ruta en ``QWEN_PATH``.
 
 * Instala ``llama-cpp-python``:
 
@@ -306,7 +308,7 @@ Guía rápida:
 ### 📄 Licencia
 
 Este proyecto está bajo la **Licencia MIT**.
-Consulta el archivo LICENSE para más detalles.
+Consulta el archivo [docs/LICENCE](docs/LICENCE) para más detalles.
 
 #
 

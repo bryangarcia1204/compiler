@@ -58,7 +58,7 @@ class ProjectGenerator:
 
         # Inicializar AIClient si se usa IA
         self.ai_client = None
-        if self.use_ai and self.api_key:
+        if self.use_ai:
             self.ai_client = AIClient(provider=provider, api_key=api_key, model=model)
             log.info(f"[ProjectGenerator] IA inicializada: {provider} - {self.model}")
 
@@ -725,7 +725,7 @@ Thumbs.db
                 elif char == "}":
                     brace_count -= 1
                     if brace_count == 0 and start != -1:
-                        candidate = response[start: i + 1]
+                        candidate = response[start : i + 1]
                         try:
                             json.loads(candidate)
                             return candidate

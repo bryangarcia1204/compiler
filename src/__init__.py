@@ -9,45 +9,35 @@ Permite compilar o empaquetar archivos fuente en múltiples formatos
 de salida, con soporte para Windows, Linux y macOS.
 """
 
+import importlib
+
 __version__ = "1.0.0"
 __author__ = "Brayan M."
 __email__ = "bgarciaguibert@gmail.com"
 __license__ = "MIT"
 
-from src.detector.compiler_detector import CompilerDetector
-from src.detector.language_detector import LanguageDetector
-from src.engine.compilation_engine import CompilationEngine
+_EXPORTS = {
+    "CompilerDetector": ".detector.compiler_detector",
+    "LanguageDetector": ".detector.language_detector",
+    "CompilationEngine": ".engine.compilation_engine",
+    "ErrorParser": ".utils.error_parser",
+    "ArgumentSuggester": ".utils.argument_suggester",
+    "OUTPUT_TYPE_MAP": ".utils.output_types",
+    "Logger": ".utils.logger",
+    "ProjectAnalyzer": ".proyect_editor.project_analyzer",
+    "ProjectGenerator": ".proyect_editor.project_generator",
+    "ProjectGeneratorDialog": ".proyect_editor.project_generator_dialog",
+    "AIClient": ".utils.ai_client",
+    "TemplateLoader": ".proyect_editor.template_loader",
+    "cpp_module": ".module",
+}
 
-# Importar componentes principales para facilitar el uso.
-from src.main import main
-from src.module import cpp_module
-from src.proyect_editor.project_analyzer import ProjectAnalyzer
-from src.proyect_editor.project_generator import ProjectGenerator
-from src.proyect_editor.project_generator_dialog import ProjectGeneratorDialog
-from src.proyect_editor.template_loader import TemplateLoader
-from src.utils.ai_client import AIClient
-from src.utils.argument_suggester import ArgumentSuggester
-from src.utils.error_parser import ErrorParser
-from src.utils.logger import Logger
-from src.utils.output_types import OUTPUT_TYPE_MAP
 
-# Definir qué se exporta cuando alguien hace "from src import *"
-__all__ = [
-    "main",
-    "CompilerDetector",
-    "LanguageDetector",
-    "CompilationEngine",
-    "ErrorParser",
-    "ArgumentSuggester",
-    "OUTPUT_TYPE_MAP",
-    "Logger",
-    "ProjectAnalyzer",
-    "ProjectGenerator",
-    "ProjectGeneratorDialog",
-    "AIClient",
-    "TemplateLoader",
-    "cpp_module",
-]
+def __getattr__(name):
+    """Carga cada componente al usarlo, para que la CLI no necesite PyQt5."""
+    if name in _EXPORTS:
+        return getattr(importlib.import_module(_EXPORTS[name], __name__), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-# Información del paquete
-__all__ += ["__version__", "__author__", "__email__", "__license__"]
+
+__all__ = [*_EXPORTS, "__version__", "__author__", "__email__", "__license__"]

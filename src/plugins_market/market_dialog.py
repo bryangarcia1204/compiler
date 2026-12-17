@@ -392,16 +392,13 @@ STRATEGY_CLASS = MiPluginStrategy
             QMessageBox.warning(self, "Error", "Ingresa el código del plugin.")
             return
 
-        # Guardar plugin temporalmente
-        import tempfile
-
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
-            f.write(code)
-            f.flush()
-
-            # Instalar
-            if self.manager.install_plugin(name):
-                QMessageBox.information(self, "Éxito", f"Plugin '{name}' creado e instalado.")
-                self.load_plugins()
-            else:
-                QMessageBox.critical(self, "Error", "No se pudo instalar el plugin.")
+        if self.manager.install_local_plugin(name, code):
+            QMessageBox.information(self, "Éxito", f"Plugin '{name}' creado e instalado.")
+            self.load_plugins()
+        else:
+            QMessageBox.critical(
+                self,
+                "Error",
+                "No se pudo instalar el plugin. Comprueba que el nombre sea válido, que no exista "
+                "ya y que el código defina STRATEGY_CLASS.",
+            )

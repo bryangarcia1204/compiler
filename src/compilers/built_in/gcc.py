@@ -3,7 +3,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...utils.target_manager import TargetManager
-from ..base import CompilerStrategy
+from ..base import CompilerStrategy, static_library_paths
 
 
 class GCCStrategy(CompilerStrategy):
@@ -57,12 +57,9 @@ class GCCStrategy(CompilerStrategy):
             cmd.append("-shared")
         elif output_type in ("a", "lib"):
             cmd.append("-c")
-            if out:
-                obj_path = out.replace(".a", ".o").replace(".lib", ".obj")
-                cmd.extend(["-o", obj_path])
-                post_actions = [("archive", (obj_path, out))]
-            else:
-                post_actions = []
+            obj_path, lib_path = static_library_paths(out)
+            cmd.extend(["-o", obj_path])
+            post_actions = [("archive", (obj_path, lib_path))]
         else:
             post_actions = []
 

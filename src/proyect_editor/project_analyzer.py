@@ -1971,7 +1971,7 @@ SOLO EL JSON, sin explicaciones ni texto adicional.
             elif char == "}":
                 brace_count -= 1
                 if brace_count == 0 and start != -1:
-                    candidate = response[start: i + 1]
+                    candidate = response[start : i + 1]
                     try:
                         json.loads(candidate)
                         return candidate

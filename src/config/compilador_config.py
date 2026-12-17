@@ -5,6 +5,7 @@ TODO el comportamiento del compilador se basa en este archivo.
 Si no existe, se crea automáticamente al analizar un proyecto.
 """
 
+import copy
 import hashlib
 import time
 from pathlib import Path
@@ -108,7 +109,7 @@ class CompiladorConfig:
 
     def _create_default(self) -> Dict[str, Any]:
         """Crea la configuración por defecto"""
-        self.config = self.DEFAULT_CONFIG.copy()
+        self.config = copy.deepcopy(self.DEFAULT_CONFIG)
         self.config["project"]["name"] = self.project_dir.name
         self.config["project"]["description"] = f"Proyecto {self.project_dir.name}"
         return self.config
@@ -263,7 +264,7 @@ class CompiladorConfig:
                     log.info("[CompiladorConfig] Cambio detectado en .compilador")
                     if self.parent.reload():
                         if callback:
-                            callback(self.parent.config)
+                            callback(self.parent)
 
         self._observer = Observer()
         self._observer.schedule(ConfigHandler(self), str(self.project_dir), recursive=False)
@@ -339,7 +340,9 @@ class CompiladorConfig:
             if target.get("name") == default_target:
                 for step in target.get("steps", []):
                     if step.get("language") == language:
-                        return step.get("command")
+                        command = step.get("command")
+                        # "auto" significa que decide la herramienta, no es un comando
+                        return None if command == "auto" else command
         return None
 
     def get_env_vars(self) -> Dict[str, str]:
@@ -366,11 +369,18 @@ class CompiladorConfig:
 
     def enhance_with_ai(self, ai_client) -> bool:
         """Mejora la configuración usando IA."""
+        # Nunca enviar secretos al proveedor: ni la API key ni los valores de entorno
+        safe_config = copy.deepcopy(self.config)
+        if isinstance(safe_config.get("ai"), dict):
+            safe_config["ai"].pop("api_key", None)
+        env_names = list(safe_config.pop("env", None) or {})
+        original_key = self.get("ai.api_key", "")
         prompt = f"""
 Eres un experto en configuración de proyectos. Revisa la siguiente configuración y sugiere mejoras para optimizar la compilación.
 
 Configuración actual:
-{yaml.dump(self.config, default_flow_style=False, indent=2)}
+{yaml.dump(safe_config, default_flow_style=False, indent=2)}
+Variables de entorno ya definidas (solo nombres): {", ".join(env_names) or "ninguna"}
 
 Basándote en el análisis (evidence, score_breakdown, suggested_config_files), sugiere:
 1. Comandos de compilación más eficientes para cada lenguaje.
@@ -395,7 +405,10 @@ Responde en formato YAML con la configuración mejorada.
         if response:
             try:
                 improved_config = yaml.safe_load(response)
+                if not isinstance(improved_config, dict):
+                    raise ValueError("la respuesta no es una configuración YAML válida")
                 self.config = self._merge_configs(self.config, improved_config)
+                self.set("ai.api_key", original_key)
                 self.save()
                 return True
             except Exception as e:

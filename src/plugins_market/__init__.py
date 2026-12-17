@@ -4,18 +4,24 @@ Marketplace de plugins para el Compilador Profesional.
 Permite instalar, desinstalar y gestionar plugins de terceros.
 """
 
-from .market_client import MarketClient
-from .market_dialog import MarketDialog
-from .plugin_loader import PluginLoader
-from .plugin_manager import PluginManager
-from .plugin_registry import PluginMetadata, PluginRegistry, PluginStatus
+import importlib
 
-__all__ = [
-    "PluginManager",
-    "PluginRegistry",
-    "PluginMetadata",
-    "PluginStatus",
-    "MarketClient",
-    "MarketDialog",
-    "PluginLoader",
-]
+_EXPORTS = {
+    "MarketClient": ".market_client",
+    "MarketDialog": ".market_dialog",
+    "PluginLoader": ".plugin_loader",
+    "PluginManager": ".plugin_manager",
+    "PluginMetadata": ".plugin_registry",
+    "PluginRegistry": ".plugin_registry",
+    "PluginStatus": ".plugin_registry",
+}
+
+
+def __getattr__(name):
+    """Carga cada componente al usarlo, para que la CLI no necesite PyQt5."""
+    if name in _EXPORTS:
+        return getattr(importlib.import_module(_EXPORTS[name], __name__), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = list(_EXPORTS)

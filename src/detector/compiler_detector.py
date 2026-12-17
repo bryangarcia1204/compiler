@@ -73,6 +73,32 @@ def _get_version(cmd, args, timeout=1):
         return ""
 
 
+# Herramientas que detecta el módulo C++ y no se comprueban más abajo en Python
+_BASIC_TOOLS = [
+    ("GCC", "gcc", ["--version"], [".c"], "compiler"),
+    ("G++", "g++", ["--version"], [".cpp", ".cc", ".cxx"], "compiler"),
+    ("Clang", "clang", ["--version"], [".c", ".cpp", ".cc", ".cxx"], "compiler"),
+    ("Zig", "zig", ["version"], [".c", ".cpp", ".zig"], "compiler"),
+    ("Python", "python", ["--version"], [".py"], "interpreter"),
+    ("Node.js", "node", ["--version"], [".js"], "interpreter"),
+]
+
+
+def _detect_basic_tools():
+    """Detección en Python puro, para cuando el módulo C++ no está compilado."""
+    return [
+        {
+            "name": name,
+            "command": command,
+            "version": _get_version(command, args),
+            "extensions": list(extensions),
+            "type": type_,
+        }
+        for name, command, args, extensions, type_ in _BASIC_TOOLS
+        if shutil.which(command)
+    ]
+
+
 class CompilerDetector:
     _cached_tools = None
     _cache_lock = threading.Lock()
@@ -102,7 +128,12 @@ class CompilerDetector:
             try:
                 from ..module import cpp_module
 
-                cpp_tools = cpp_module.detect_compilers()
+                if cpp_module is None:
+                    log.debug("[CompilerDetector] Módulo C++ no compilado, se usa Python")
+                    tools.extend(_detect_basic_tools())
+                    cpp_tools = []
+                else:
+                    cpp_tools = cpp_module.detect_compilers()
                 for tool in cpp_tools:
                     tools.append(
                         {
@@ -437,17 +468,9 @@ class CompilerDetector:
         """Devuelve la herramienta más adecuada para un archivo dado."""
         ext = os.path.splitext(file_path)[1].lower()
         tools = CompilerDetector.get_all_tools()
-        # Primero, buscar por extensión exacta
+        # Si ninguna admite la extensión, no hay herramienta válida
         for tool in tools:
             if ext in tool.get("extensions", []):
-                return tool
-        # Segundo, buscar un compilador
-        for tool in tools:
-            if tool.get("type") == "compiler":
-                return tool
-        # Tercero, buscar un intérprete
-        for tool in tools:
-            if tool.get("type") == "interpreter":
                 return tool
         return None
 

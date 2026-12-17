@@ -121,6 +121,7 @@ class PluginLoader:
         """
         loaded = 0
         cls._loaded_plugins.clear()
+        inactive = {p.id for p in registry.get_all_plugins() if not p.active} if registry else set()
 
         # Primero, intentar importar plugins que ya están en el paquete
         # (los que no están en el directorio de plugins)
@@ -132,6 +133,8 @@ class PluginLoader:
             for module_info in pkgutil.iter_modules(
                 plugins_package.__path__, prefix="src.compilers.plugins."
             ):
+                if module_info.name.rsplit(".", 1)[-1] in inactive:
+                    continue
                 try:
                     module = importlib.import_module(module_info.name)
                     if hasattr(module, "STRATEGY_CLASS"):
@@ -155,6 +158,8 @@ class PluginLoader:
                 continue
 
             plugin_id = file.stem
+            if plugin_id in inactive:
+                continue
             strategy_class = cls.load_from_file(file)
 
             if strategy_class:
@@ -262,7 +267,7 @@ class PluginLoader:
         Nota: Esto no elimina el archivo, solo lo desactiva.
         """
         if plugin_id in cls._loaded_plugins:
-            del cls._loaded_plugins[plugin_id]
+            CompilerRegistry.unregister(cls._loaded_plugins.pop(plugin_id))
             log.info(f"[PluginLoader] Plugin {plugin_id} descargado")
             cls._notify_callbacks()
             return True

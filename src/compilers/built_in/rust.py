@@ -66,6 +66,7 @@ class RustStrategy(CompilerStrategy):
         file_path: str,
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
+        target: str = "native",
     ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
         extra_args = extra_args or []
         cmd = ["cargo", "build", "--release"]

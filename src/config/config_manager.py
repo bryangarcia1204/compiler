@@ -40,8 +40,8 @@ def save_config(data: Dict) -> None:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    except Exception as e:
+        log.error(f"[ConfigManager] No se pudo guardar la configuración: {e}")
 
 
 def load_project_state() -> Optional[Dict]:
@@ -76,8 +76,8 @@ def save_project_state(state: Dict) -> None:
         state["last_modified"] = datetime.now().isoformat()
         with open(PROJECT_STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2, default=str)
-    except Exception:
-        pass
+    except Exception as e:
+        log.error(f"[ConfigManager] No se pudo guardar el estado del proyecto: {e}")
 
 
 def clear_project_state() -> None:

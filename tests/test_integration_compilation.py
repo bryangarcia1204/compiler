@@ -15,6 +15,12 @@ from src.detector.compiler_detector import CompilerDetector
 class TestIntegrationCompilation(unittest.TestCase):
     """Pruebas de integración que compilan archivos reales."""
 
+    def skipTest(self, reason):
+        """En CI (REQUIRE_COMPILERS) no encontrar un compilador es un fallo, no un salto."""
+        if os.environ.get('REQUIRE_COMPILERS'):
+            self.fail(reason)
+        super().skipTest(reason)
+
     @classmethod
     def setUpClass(cls):
         cls.engine = CompilationEngine()

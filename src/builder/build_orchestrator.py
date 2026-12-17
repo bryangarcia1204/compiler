@@ -10,6 +10,7 @@ from typing import Dict, List
 
 from ..config.compilador_config import CompiladorConfig
 from ..utils import logger
+from ..utils.args import split_args
 
 log = logger.Logger()
 
@@ -67,7 +68,7 @@ class BuildOrchestrator:
                         step = BuildStep(
                             name=f"build_{language}",
                             description=f"Compilando {language}",
-                            command=command.split(),
+                            command=split_args(command),
                             cwd=self.project_dir,
                         )
                         self.steps.append(step)
@@ -113,7 +114,7 @@ class BuildOrchestrator:
 
         for plan in build_plan:
             cmd = plan.get("build_command", "")
-            command_list = cmd.split() if cmd else []
+            command_list = split_args(cmd)
             step = BuildStep(
                 name=plan.get("name", "unknown"),
                 description=plan.get("description", ""),
@@ -130,6 +131,9 @@ class BuildOrchestrator:
 
     def run(self) -> bool:
         """Ejecuta todos los pasos en orden."""
+        if not self.steps:
+            log.error("[BuildOrchestrator] No hay pasos de compilación para este proyecto.")
+            return False
         log.info("[BuildOrchestrator] Iniciando pipeline de compilación...")
         for step in self.steps:
             if not step.run():

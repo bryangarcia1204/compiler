@@ -34,6 +34,8 @@ from ..config.config_manager import load_project_state, save_project_state
 from ..detector.compiler_detector import CompilerDetector
 from ..engine.compilation_engine import CompilationEngine
 from ..utils import logger
+from ..utils.args import split_args
+from ..utils.file_utils import write_with_backup
 from ..utils.target_manager import TargetManager
 from .editor.editor_widget import CodeEditor
 from .output_types_analyzer import OUTPUT_TYPE_MAP_ANALIZER
@@ -342,6 +344,12 @@ class ProjectGeneratorDialog(QMainWindow):
             self.api_edit.setEnabled(False)
             self.api_edit.setEchoMode(QLineEdit.Normal)
             self.api_edit.setText("MODELO LOCAL")
+        elif self.api_edit.text() == "MODELO LOCAL":
+            # Al volver a un proveedor en la nube, no usar ese texto como API key
+            self.api_edit.clear()
+            self.api_edit.setEchoMode(QLineEdit.Password)
+            self.api_edit.setPlaceholderText("API key")
+            self.api_edit.setEnabled(self.ai_checkbox.isChecked())
 
     def on_ai_toggled(self, checked):
         """Habilita/deshabilita opciones de IA."""
@@ -726,9 +734,7 @@ class ProjectGeneratorDialog(QMainWindow):
         for filename, content in self.edited_files.items():
             filepath = os.path.join(self.project_dir, filename)
             try:
-                os.makedirs(os.path.dirname(filepath), exist_ok=True)
-                with open(filepath, "w", encoding="utf-8") as f:
-                    f.write(content)
+                write_with_backup(filepath, content)
                 saved += 1
                 # Quitar asterisco
                 for i in range(self.file_tabs.count()):
@@ -785,7 +791,11 @@ class ProjectGeneratorDialog(QMainWindow):
                 # Editar comando
                 cmd_str = self._edit_command_dialog(cmd_str)
                 if cmd_str:
-                    build_command["cmd"] = cmd_str.split()
+                    try:
+                        build_command["cmd"] = split_args(cmd_str)
+                    except ValueError as e:
+                        QMessageBox.warning(self, "Comando no válido", str(e))
+                        return
                 else:
                     return
 
@@ -953,13 +963,13 @@ class ProjectGeneratorDialog(QMainWindow):
                     "cmd": [
                         "cmake",
                         "-S",
-                        build_dir,
+                        project_dir,
                         "-B",
                         build_dir,
                         "&&",
                         "cmake",
                         "--build",
-                        ".",
+                        build_dir,
                     ],
                     "cwd": build_dir,
                     "timeout": 600,
@@ -1069,15 +1079,19 @@ class ProjectGeneratorDialog(QMainWindow):
         log.debug(f"[ProjectGeneratorDialog] Comando: {' '.join(cmd)}")
 
         try:
-            if len(cmd) > 1 and "&&" in cmd:
-                cmd_str = " ".join(cmd)
+            # "&&" separa comandos: se ejecutan en orden, sin shell, hasta el primer fallo
+            commands = [[]]
+            for part in cmd:
+                if part == "&&":
+                    commands.append([])
+                else:
+                    commands[-1].append(part)
+            for command in filter(None, commands):
                 result = subprocess.run(
-                    cmd_str, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout
+                    command, cwd=cwd, capture_output=True, text=True, timeout=timeout
                 )
-            else:
-                result = subprocess.run(
-                    cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout
-                )
+                if result.returncode != 0:
+                    break
 
             output_file = self._find_output_file(build_info)
             return {
