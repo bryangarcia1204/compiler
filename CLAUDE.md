@@ -82,14 +82,15 @@ Uno por proyecto, gestionado por `src/config/compilador_config.py`. Claves: `pro
 - `src/compilers/`: patrón estrategia. `built_in/` (gcc, g++, rust, go, java, dotnet, node, python) y `plugins/` (clang, emcc, pyinstaller, pkg, electron...). Cada módulo exporta `STRATEGY_CLASS`; `build_command` devuelve `(cmd, cwd, post_actions)`.
 - `src/detector/`: herramientas instaladas. Usa el módulo C++ de `src/module/` si está compilado y, si no, una detección básica en Python.
 - `src/proyect_editor/` (sic): `project_analyzer.py` (resumen y tipo de proyecto, se apoya en `builder`), `project_generator.py` (archivos con análisis, IA o plantillas) y su ventana.
-- `src/plugins_market/`: instalar, cargar y registrar plugins. Ejecutan código de terceros: se validan id, hash y HTTPS.
-- `src/utils/`: `ai_client.py` (proveedores en la nube y modelos locales con llama-cpp-python), `args.split_args` (usar siempre para dividir argumentos), `file_utils.write_with_backup`, `target_manager.py` (compilación cruzada).
+- `src/plugins_market/`: instalar, cargar y registrar plugins. Ejecutan código de terceros: se validan id, hash y HTTPS. Los instalados van a `<CONFIG_DIR>/plugins` (`compilers/plugin_paths.py`), al final de `__path__`: no pueden sustituir ni desinstalar a los incluidos. `CompilerRegistry.load_errors` guarda los que no cargaron (`list-tools` los muestra).
+- `src/utils/`: `ai_client.py` (proveedores en la nube y modelos locales con llama-cpp-python), `args.split_args` (usar siempre para dividir argumentos), `file_utils.write_with_backup`, `target_manager.py` (plataformas de compilación cruzada), `install_hints.py` (qué instalar en cada sistema) y `platform_info.py` (sistema actual y `python_command()`; las pruebas simulan otros sistemas con él).
+- `src/engine/`: `prepare_command` resuelve las herramientas `.cmd` de Windows y el prefijo `env K=V`; los comandos van siempre como lista, nunca con shell; `network_hints.py` explica los fallos por falta de red.
 - Nunca enviar a la IA la API key ni los valores de `env`.
 - Datos del usuario: `~/.config/compilador/` (en Windows, `%APPDATA%\compilador`) y registros en `~/.compilador_app/logs/`.
 
 ## Estado (17-12-2026)
 
-Rama `fix/errores-criticos`. Todo `src/builder/` y su integración están **sin commit** (parte está en el índice con `git add`).
+Rama `fix/errores-criticos`, subida a `origin` (commit `efc4206`). Git no tiene `user.name`/`user.email` configurados en este equipo.
 
 Compilado y ejecutado de verdad en Linux: C, C++, Python + C++ (pybind11), TypeScript, Rust, Go, un proyecto mixto con web, llama.cpp entero con su CMake, y lua, cJSON, inih, kilo, sds y tinyexpr con y sin sus archivos de build. Compilación cruzada con Zig a linux-arm64, windows-x86_64 (los `.exe` se ejecutaron con Wine), macos-arm64 y wasm32. Modo sin internet probado sin red real (`unshare -n`) con npm, cargo y go.
 
