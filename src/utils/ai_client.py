@@ -10,11 +10,13 @@ import re
 from typing import Any, Dict, List, Optional
 
 try:
+    import openai
     from openai import OpenAI
 
     OPENAI_AVAILABLE = True
 except ImportError:
     OPENAI_AVAILABLE = False
+
 
 try:
     from llama_cpp import Llama
@@ -27,12 +29,18 @@ from . import logger
 
 log = logger.Logger()
 
+# Sin conexión hay que enterarse en segundos, no a los 10 minutos que espera openai por
+# defecto (y con dos reintentos). La respuesta en sí puede tardar: lectura generosa.
+CONNECT_TIMEOUT = 10.0
+READ_TIMEOUT = 180.0
+MAX_RETRIES = 1
+
 
 class AIClient:
     """Cliente unificado para servicios de IA."""
 
     # Configuración por proveedor
-    PROVIDERS = {
+    PROVIDERS: Dict[str, Dict[str, Any]] = {
         "plataformia": {
             "base_url": "https://apigateway.avangenio.net",
             "default_model": "agent-xs",
@@ -123,6 +131,7 @@ class AIClient:
 
         # Clientes
         self.client = None
+        self.last_error = ""  # por qué falló la última petición (para mostrarlo al usuario)
         self._init_client()
 
     def _init_client(self):
@@ -143,7 +152,12 @@ class AIClient:
             return
 
         try:
-            self.client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            self.client = OpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url,
+                timeout=openai.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT),
+                max_retries=MAX_RETRIES,
+            )
             log.info(f"[AIClient] Cliente inicializado para {self.provider} - Modelo: {self.model}")
         except Exception as e:
             log.error(f"[AIClient] Error inicializando cliente {self.provider}: {e}")
@@ -196,8 +210,10 @@ class AIClient:
         Returns:
             str: Contenido de la respuesta, o None si falla
         """
+        self.last_error = ""
         if not self.client:
-            log.error("[AIClient] Cliente no inicializado")
+            self.last_error = self._unavailable_reason()
+            log.error(f"[AIClient] {self.last_error}")
             return None
 
         try:
@@ -206,9 +222,41 @@ class AIClient:
             else:
                 return self._chat_openai(messages, model, temperature, max_tokens, **kwargs)
 
-        except Exception as e:
-            log.error(f"[AIClient] Error en la solicitud: {e}")
+        except Exception as e:  # errores del proveedor o del modelo: se explican y se sigue sin IA
+            self.last_error = self._explain_error(e)
+            log.error(f"[AIClient] {self.last_error}")
             return None
+
+    def _unavailable_reason(self) -> str:
+        if self.is_local:
+            if not LLAMA_CPP_AVAILABLE:
+                return "La IA local necesita llama-cpp-python: pip install llama-cpp-python"
+            return f"No se pudo cargar el modelo local {self.model_path}"
+        if not OPENAI_AVAILABLE:
+            return "La IA en la nube necesita el paquete openai: pip install openai"
+        if not self.api_key:
+            variable = self.PROVIDERS[self.provider]["api_key_env"]
+            return f"Falta la API key de {self.provider} (variable {variable})"
+        return f"No se pudo crear el cliente de {self.provider}"
+
+    def _explain_error(self, error: Exception) -> str:
+        """Mensaje claro para los fallos habituales: sin red, sin permiso, límite de uso."""
+        if OPENAI_AVAILABLE and not self.is_local:
+            if isinstance(error, openai.APITimeoutError):
+                return (
+                    f"{self.provider} no ha respondido a tiempo ({self.base_url}). "
+                    "Comprueba la conexión o usa un modelo local (qwen-code)."
+                )
+            if isinstance(error, openai.APIConnectionError):
+                return (
+                    f"Sin conexión con {self.provider} ({self.base_url}). La IA en la nube "
+                    "necesita internet: sin ella, usa un modelo local (qwen-code) o sigue sin IA."
+                )
+            if isinstance(error, openai.AuthenticationError):
+                return f"{self.provider} ha rechazado la API key. Revísala."
+            if isinstance(error, openai.RateLimitError):
+                return f"{self.provider} indica que se ha superado el límite de uso o de saldo."
+        return f"Error en la solicitud a {self.provider}: {type(error).__name__}: {error}"
 
     def _chat_openai(self, messages, model, temperature, max_tokens, **kwargs):
         """Método para clientes OpenAI (PlataformIA, DeepSeek, OpenAI, Groq)."""

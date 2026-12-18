@@ -5,6 +5,7 @@ Detecta herramientas disponibles y genera los comandos adecuados.
 """
 
 import platform
+import re
 import shutil
 from dataclasses import dataclass
 from enum import Enum
@@ -39,6 +40,25 @@ class ArchTarget(Enum):
     RISCV64 = "riscv64"
     RISCV32 = "riscv32"
     WASM32 = "wasm32"
+    OTHER = "other"
+
+
+def _host_os() -> OSTarget:
+    """Sistema de este equipo; uno desconocido se trata como Linux."""
+    name = platform.system().lower()
+    return OSTarget(name) if name in {o.value for o in OSTarget} else OSTarget.LINUX
+
+
+def _host_arch() -> ArchTarget:
+    """Arquitectura de este equipo, con los distintos nombres que le da cada sistema."""
+    name = platform.machine().lower()
+    if re.fullmatch(r"i[3-6]86", name):
+        return ArchTarget.X86
+    if name == "aarch64" or name.startswith("armv8"):
+        return ArchTarget.ARM64
+    if name.startswith("arm") and name != "arm64":
+        return ArchTarget.ARM
+    return ArchTarget(name) if name in {a.value for a in ArchTarget} else ArchTarget.OTHER
 
 
 @dataclass
@@ -60,8 +80,8 @@ class TargetManager:
     # ── TARGETS PREDEFINIDOS ──
     TARGETS = {
         "native": CompilerTarget(
-            os=OSTarget(platform.system().lower()),
-            arch=ArchTarget(platform.machine().lower()),
+            os=_host_os(),
+            arch=_host_arch(),
             triple="native",
             description="Sistema nativo (auto-detectado)",
         ),
@@ -114,14 +134,14 @@ class TargetManager:
             description="WebAssembly 32-bit",
         ),
         "nodejs": CompilerTarget(
-            os=OSTarget(platform.system().lower()),
-            arch=ArchTarget(platform.machine().lower()),
+            os=_host_os(),
+            arch=_host_arch(),
             triple="nodejs",
             description="Node.js nativo (auto-detectado)",
         ),
         "electron": CompilerTarget(
-            os=OSTarget(platform.system().lower()),
-            arch=ArchTarget(platform.machine().lower()),
+            os=_host_os(),
+            arch=_host_arch(),
             triple="electron",
             description="Electron nativo (auto-detectado)",
         ),
@@ -134,7 +154,7 @@ class TargetManager:
         Detecta las herramientas de cross-compilation disponibles.
         Retorna {target_name: [comandos_disponibles]}
         """
-        tools = {}
+        tools: Dict[str, List[str]] = {}
 
         # 1. MinGW (Windows → Windows/Linux)
         if shutil.which("x86_64-w64-mingw32-gcc"):

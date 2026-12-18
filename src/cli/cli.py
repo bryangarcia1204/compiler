@@ -132,7 +132,31 @@ def main():
     # ── build ──
     parser_build = subparsers.add_parser("build", help="Compila un proyecto multi-lenguaje")
     parser_build.add_argument("directory", help="Directorio del proyecto")
-    parser_build.add_argument("--target", default="native", help="Target de compilación")
+    parser_build.add_argument(
+        "--target", default="", help="Target de .compilador (por defecto, build.default_target)"
+    )
+    parser_build.add_argument("-j", "--jobs", type=int, default=0, help="Tareas a la vez")
+    parser_build.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="COMPONENTE",
+        help="Solo esto y lo que necesita",
+    )
+    parser_build.add_argument("--all", action="store_true", help="Incluir las partes accesorias")
+    parser_build.add_argument("--clean", action="store_true", help="Compilar todo desde cero")
+    parser_build.add_argument(
+        "--dry-run", action="store_true", help="Mostrar los pasos en orden, sin ejecutarlos"
+    )
+    parser_build.add_argument("-v", "--verbose", action="store_true", help="Mostrar los comandos")
+    parser_build.add_argument(
+        "--platform",
+        default="",
+        help="Compilar para otro sistema: linux-arm64, windows-x86_64, macos-arm64... ('list')",
+    )
+    parser_build.add_argument(
+        "--offline", action="store_true", help="No descargar nada: usar solo lo que ya hay"
+    )
 
     # ── plugin ──
     parser_plugin = subparsers.add_parser("plugin", help="Gestiona plugins del marketplace")
@@ -497,8 +521,13 @@ def config_command(args):
 
 
 def list_tools():
+    from ..compilers.registry import CompilerRegistry
+
     detector = CompilerDetector()
     tools = detector.get_all_tools()
+    CompilerRegistry.get_all()
+    for problem in getattr(CompilerRegistry, "load_errors", None) or []:
+        print(f"⚠️  Plugin no cargado: {problem}", file=sys.stderr)
     if not tools:
         print("No se detectaron herramientas.")
         return
@@ -564,8 +593,8 @@ def generate_files(args):
     files = generator.generate_config_files(project_info, args.prompt or "")
 
     if not files:
-        print("No se generaron archivos.")
-        sys.exit(1)
+        print("✅ No falta ningún archivo de configuración: se usan los del proyecto.")
+        return
 
     print(f"\n📁 Archivos generados ({len(files)}):")
     for name in files.keys():
@@ -683,7 +712,7 @@ def compile_file(args):
 
     # ── CARGAR .compilador ──
     project_dir = os.path.dirname(file_path)
-    config = CompiladorConfig(project_dir, auto_create=True)
+    config = CompiladorConfig(project_dir, auto_create=False)
 
     # ── DETECTAR LENGUAJE ──
     ext = os.path.splitext(file_path)[1].lower()
@@ -709,9 +738,15 @@ def compile_file(args):
             env.update(config.get_env_vars())
             import subprocess
 
+            values = {"{file}": os.path.abspath(file_path)}
+            if args.output:
+                values["{output}"] = os.path.abspath(args.output)
+            command = split_args(cmd_from_config)
+            for key, value in values.items():
+                command = [part.replace(key, value) for part in command]
             result = subprocess.run(
-                split_args(cmd_from_config),
-                cwd=project_dir,
+                command,
+                cwd=project_dir or None,
                 capture_output=True,
                 text=True,
                 env=env,
@@ -867,64 +902,104 @@ def package_file(args):
         sys.exit(1)
 
 
+def list_platforms():
+    """Plataformas de compilación cruzada y si este equipo puede compilar C/C++ para ellas."""
+    from ..builder.model import BuildPlanError
+    from ..builder.toolchain import cross_platforms, cross_toolchain
+
+    for name in cross_platforms():
+        try:
+            compiler = " ".join(cross_toolchain(name).cc)
+        except BuildPlanError:
+            compiler = "sin compilador de C/C++ (Go y Rust no siempre lo necesitan)"
+        print(f"{name:<16} {compiler}")
+
+
 def build_project(args):
-    """Compila un proyecto multi-lenguaje usando .compilador"""
+    """Compila un proyecto completo: analiza, ordena y construye todos sus componentes."""
+    from ..builder.build_orchestrator import BuildOrchestrator, format_steps
+
+    if args.platform == "list":
+        list_platforms()
+        return
     directory = args.directory
     if not os.path.isdir(directory):
         print(f"Error: '{directory}' no existe.", file=sys.stderr)
         sys.exit(1)
 
-    # ── CARGAR .compilador ──
-    config = CompiladorConfig(directory, auto_create=True)
+    total = {"done": 0, "steps": 0, "skipped": 0}
 
-    # ── SI .compilador TIENE PASOS DE BUILD ──
-    steps = config.get_build_steps()
-    if steps:
-        print("📄 Usando pasos de build desde .compilador")
-        env = os.environ.copy()
-        env.update(config.get_env_vars())
+    interactive = sys.stdout.isatty()
 
-        executed = 0
-        for step in steps:
-            language = step.get("language")
-            command = step.get("command")
-            if command and command != "auto":
-                print(f"  🔧 {language}: {command}")
-                import subprocess
+    def progress(kind, step, text):
+        if kind == "output":
+            # Avance de make, ninja, cargo...: en una sola línea, o entero con -v
+            if args.verbose:
+                print(f"      {text}", flush=True)
+            elif interactive:
+                print(f"\r\033[K      {text[:100]}", end="", flush=True)
+            return
+        if interactive and step.heavy:
+            print("\r\033[K", end="")
+        if kind == "start":
+            if step.heavy:
+                print(f"  🔧 {step.description}", flush=True)
+            if args.verbose:
+                print(f"      {' '.join(step.command)}", flush=True)
+            return
+        total["done"] += 1
+        mark = {"done": "✅", "skip": "⏭️ ", "fail": "❌"}[kind]
+        if kind == "skip":
+            total["skipped"] += 1
+            if not args.verbose:
+                return
+        print(f"  {mark} [{total['done']}/{total['steps']}] {step.description}", flush=True)
+        if kind == "done" and "warning:" in text and args.verbose:
+            print(text)
 
-                result = subprocess.run(
-                    split_args(command), cwd=directory, capture_output=True, text=True, env=env
-                )
-                if result.returncode != 0:
-                    print(f"❌ Falló el paso {language}: {result.stderr}", file=sys.stderr)
-                    sys.exit(1)
-                executed += 1
-                if result.stdout:
-                    print(result.stdout)
-            else:
-                print(f"  ⚠️  {language}: sin comando definido, paso omitido", file=sys.stderr)
-        if not executed:
-            print("❌ Ningún paso de .compilador tiene un comando que ejecutar.", file=sys.stderr)
-            sys.exit(1)
-        print("✅ Build completado exitosamente.")
-        sys.exit(0)
-
-    # Analizar proyecto
-    analyzer = ProjectAnalyzer(directory, use_ai=False)
-    project_info = analyzer.analyze()
-
-    # Crear orquestador
-    from ..builder.build_orchestrator import BuildOrchestrator
-
-    orchestrator = BuildOrchestrator(directory)
-    orchestrator.create_pipeline(project_info)
-
-    print("📦 Construyendo proyecto multi-lenguaje...")
-    if orchestrator.run():
-        print("✅ Construcción completada exitosamente.")
-    else:
-        print("❌ Construcción falló.", file=sys.stderr)
+    orchestrator = BuildOrchestrator(
+        directory, jobs=max(args.jobs, 0), on_event=progress, offline=args.offline
+    )
+    steps = orchestrator.create_pipeline(
+        target=args.target, only=args.only, include_optional=args.all, platform=args.platform
+    )
+    for warning in orchestrator.warnings:
+        print(f"⚠️  {warning}", file=sys.stderr)
+    if not steps:
+        print(f"❌ {orchestrator.error}", file=sys.stderr)
         sys.exit(1)
+
+    if args.dry_run:
+        print(f"📋 {len(steps)} pasos, en este orden:")
+        print(format_steps(steps))
+        missing = orchestrator.missing_tools()
+        if missing:
+            print("\n⚠️  Antes de compilar hay que instalar:\n" + "\n".join(missing))
+        return
+
+    if args.clean:
+        orchestrator.clean()
+    total["steps"] = len(steps)
+    print(f"📦 Construyendo {len(steps)} pasos (hasta {orchestrator.jobs} a la vez)...")
+    try:
+        success = orchestrator.run(force=args.clean)
+    except KeyboardInterrupt:
+        orchestrator.cancel()
+        print("\nCompilación cancelada.", file=sys.stderr)
+        sys.exit(130)
+    for name in orchestrator.created_files:
+        print(f"📄 Creado: {name}")
+    if not success:
+        print(f"\n❌ {orchestrator.error}", file=sys.stderr)
+        sys.exit(1)
+    if total["skipped"]:
+        print(f"⏭️  {total['skipped']} pasos ya estaban al día.")
+    print("✅ Construcción completada.")
+    artifacts = orchestrator.artifacts()
+    for path in artifacts[:20]:
+        print(f"   → {path}")
+    if len(artifacts) > 20:
+        print(f"   ... y {len(artifacts) - 20} más")
 
 
 def enhance_config_command(args):

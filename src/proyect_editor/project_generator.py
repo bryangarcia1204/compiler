@@ -6,7 +6,7 @@ Módulo para generar archivos de configuración usando plantillas o IA.
 import copy
 import json
 import os
-from typing import Any, Counter, Dict, Optional
+from typing import Any, Counter, Dict, List, Optional
 
 from ..compilers.registry import CompilerRegistry
 from ..utils import logger
@@ -97,9 +97,17 @@ class ProjectGenerator:
             )
 
             # Generar con IA
-            result = self._generate_with_ai(language, custom_prompt, project_info, targets)
+            result = self._generate_with_ai(language, custom_prompt, project_info, targets) or {}
             log.debug(f"[ProjectGenerator] Resultado de la IA: {result}")
-            return result
+            # Lo deducido del código es exacto: la IA solo manda si se le pidió algo concreto
+            analyzed = self._generate_from_analysis(project_info) or {}
+            return {**analyzed, **result} if custom_prompt else {**result, **analyzed}
+
+        # Archivos a medida según lo que de verdad hay en el proyecto
+        if not targets or list(targets) == ["native"]:
+            files = self._generate_from_analysis(project_info)
+            if files is not None:
+                return files
 
         # 2. Archivos adicionales multi-target (plugins)
         if targets is None:
@@ -119,12 +127,28 @@ class ProjectGenerator:
 
         return self._generate_with_templates(language, project_name, project_type, project_info)
 
+    def _generate_from_analysis(self, project_info: Dict) -> Optional[Dict[str, str]]:
+        """Archivos que faltan según el análisis, o None si no hay proyecto que analizar."""
+        from ..builder.configgen import generate
+        from ..builder.model import BuildPlanError
+        from ..builder.project import sync
+
+        project_dir = project_info.get("project_dir", "")
+        if not os.path.isdir(project_dir):
+            return None
+        try:
+            plan, _ = sync(project_dir, save=False)
+        except BuildPlanError as e:
+            log.error(f"[ProjectGenerator] {e}")
+            return None
+        return generate(plan) if plan.components else None
+
     def _generate_with_ai(
         self,
         language: str,
         custom_prompt: str = None,
         project_info: Dict = None,
-        targets: list[str] = ["native"],
+        targets: Optional[List[str]] = None,
     ) -> Dict[str, str]:
         """Genera archivos usando el AIClient. Recibe TODO el project_info."""
         if not self.ai_client:
@@ -158,7 +182,7 @@ class ProjectGenerator:
     """
 
         try:
-            kwargs = {}
+            kwargs: Dict[str, Any] = {}
             if self.provider == "deepseek":
                 kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
 
@@ -195,6 +219,7 @@ class ProjectGenerator:
                     if ext in strategy.supported_extensions:
                         if hasattr(strategy, "generate_config_files"):
                             return strategy.generate_config_files(project_info, target)
+            return {}
 
         except Exception as e:
             log.error(f"[ProjectGenerator] Error con IA: {e}")

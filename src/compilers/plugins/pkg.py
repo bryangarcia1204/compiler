@@ -21,7 +21,7 @@ class PkgStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         return self.build_package_command(file_path, output_path, extra_args, target)
 
     def build_package_command(
@@ -30,7 +30,7 @@ class PkgStrategy(CompilerStrategy):
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         cmd = ["pkg"]
         # pkg no tiene soporte explícito para cross-compilation, pero se puede usar target
@@ -41,7 +41,7 @@ class PkgStrategy(CompilerStrategy):
         cmd.append(file_path)
         return cmd, None, []
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """Genera archivos de configuración para PyInstaller."""
         # PyInstaller no necesita archivos de configuración específicos
         return {}

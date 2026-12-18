@@ -9,6 +9,7 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.engine.compilation_engine import CompilationEngine
+from src.utils.platform_info import python_command
 from src.compilers.registry import CompilerRegistry
 
 
@@ -156,8 +157,8 @@ class TestCompilationEngine(unittest.TestCase):
         cmd, cwd, actions = self.engine.build_command_for(
             'script.py', tool
         )
-        self.assertEqual(cmd[0], 'python')
-        self.assertEqual(cmd[1], 'script.py')
+        # El lanzador de Python 3 de este sistema (python3, py -3...), no 'python' a ciegas
+        self.assertEqual(cmd, [*python_command(), 'script.py'])
 
     def test_build_command_for_fallback_compiler(self):
         """Prueba el fallback para compiladores sin estrategia."""
@@ -210,7 +211,7 @@ class TestCompilationEngine(unittest.TestCase):
         cmd, cwd, actions = self.engine.build_package_command(
             'setup.py', tool, output_path='dist/'
         )
-        self.assertEqual(cmd[0], 'python')
+        self.assertEqual(cmd[:3], [*python_command(), '-m', 'build'][:3])
         self.assertIn('-m', cmd)
         self.assertIn('build', cmd)
         self.assertTrue(any(a[0] == 'wheel_move' for a in actions))

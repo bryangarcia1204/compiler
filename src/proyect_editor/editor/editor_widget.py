@@ -157,9 +157,10 @@ class CodeEditor(QsciScintilla):
                 # Para JavaScript
                 elif isinstance(lexer, QsciLexerJavaScript):
                     lexer.setColor(QColor(0x569CD6), QsciLexerJavaScript.Keyword)
-                    lexer.setColor(QColor(0xCE9178), QsciLexerJavaScript.String)
+                    lexer.setColor(QColor(0xCE9178), QsciLexerJavaScript.DoubleQuotedString)
+                    lexer.setColor(QColor(0xCE9178), QsciLexerJavaScript.SingleQuotedString)
                     lexer.setColor(QColor(0xB5CEA8), QsciLexerJavaScript.Number)
-                    lexer.setColor(QColor(0x4EC9B0), QsciLexerJavaScript.Function)
+                    lexer.setColor(QColor(0x4EC9B0), QsciLexerJavaScript.GlobalClass)
                     lexer.setColor(QColor(0x6A9955), QsciLexerJavaScript.Comment)
 
                 # Para C/C++
@@ -167,7 +168,7 @@ class CodeEditor(QsciScintilla):
                     lexer.setColor(QColor(0x569CD6), QsciLexerCPP.Keyword)
                     lexer.setColor(QColor(0xCE9178), QsciLexerCPP.DoubleQuotedString)
                     lexer.setColor(QColor(0xB5CEA8), QsciLexerCPP.Number)
-                    lexer.setColor(QColor(0x4EC9B0), QsciLexerCPP.Function)
+                    lexer.setColor(QColor(0x4EC9B0), QsciLexerCPP.GlobalClass)
                     lexer.setColor(QColor(0x6A9955), QsciLexerCPP.Comment)
 
                 # Aplicar el lexer al editor

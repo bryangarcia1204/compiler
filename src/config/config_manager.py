@@ -15,7 +15,9 @@ log = Logger()
 
 # Configuración multiplataforma
 if platform.system() == "Windows":
-    CONFIG_DIR = Path(os.environ.get("APPDATA", "")) / "compilador"
+    # Sin APPDATA (servicios, entornos recortados) la ruta quedaría relativa a la carpeta actual
+    _APPDATA = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    CONFIG_DIR = Path(_APPDATA) / "compilador"
 else:
     CONFIG_DIR = Path.home() / ".config" / "compilador"
 

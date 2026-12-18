@@ -6,7 +6,6 @@ Soporta compilación cruzada a Windows, Linux y macOS.
 
 import json
 import os
-import shutil
 from typing import Any, List, Optional, Tuple
 
 from src.compilers.base import CompilerStrategy
@@ -29,7 +28,7 @@ class ElectronBuilderStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         return self.build_package_command(file_path, output_path, extra_args, target, release_mode)
 
     def build_package_command(
@@ -39,12 +38,10 @@ class ElectronBuilderStrategy(CompilerStrategy):
         extra_args: Optional[List[str]] = None,
         target: str = "native",
         release_mode: bool = False,
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
 
-        # Verificar si npx está disponible
-        if not shutil.which("npx"):
-            return [], None, []
+        # Si falta npx, el motor lo dice al ejecutar (con cómo instalarlo)
 
         # Detectar si es un proyecto Electron válido
         package_json_path = self._find_package_json(file_path)
@@ -53,9 +50,8 @@ class ElectronBuilderStrategy(CompilerStrategy):
 
         cmd = ["npx", "electron-builder"]
 
-        # ── Modo release ──
-        if release_mode:
-            cmd.append("--publish")  # o '--config' según sea necesario
+        # Sin publicar nunca: '--publish' sube los artefactos a GitHub y necesita un token
+        cmd.extend(["--publish", "never"])
 
         # ── Flags de plataforma ──
         if target == "windows-x86_64":
@@ -85,11 +81,18 @@ class ElectronBuilderStrategy(CompilerStrategy):
         return cmd, cwd, []
 
     def _find_package_json(self, file_path: str) -> Optional[str]:
-        search_dir = os.path.dirname(file_path) if os.path.isfile(file_path) else file_path
-        for root, _, files in os.walk(search_dir):
-            if "package.json" in files:
-                return os.path.join(root, "package.json")
-        return None
+        """package.json del proyecto: en la carpeta del archivo o en una superior."""
+        folder = os.path.abspath(
+            file_path if os.path.isdir(file_path) else os.path.dirname(file_path)
+        )
+        while True:
+            candidate = os.path.join(folder, "package.json")
+            if os.path.isfile(candidate):
+                return candidate
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                return None
+            folder = parent
 
     def generate_config_files(self, project_info: dict, target: str = "native") -> dict:
         config = {

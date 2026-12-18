@@ -5,7 +5,7 @@ Flujo completo: persistencia, análisis con IA, generación y compilación.
 """
 
 import os
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from PyQt5.QtCore import QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont
@@ -31,18 +31,66 @@ from PyQt5.QtWidgets import (
 )
 
 from ..config.config_manager import load_project_state, save_project_state
-from ..detector.compiler_detector import CompilerDetector
-from ..engine.compilation_engine import CompilationEngine
 from ..utils import logger
 from ..utils.args import split_args
 from ..utils.file_utils import write_with_backup
 from ..utils.target_manager import TargetManager
+from .build_panel import BuildPanel
 from .editor.editor_widget import CodeEditor
 from .output_types_analyzer import OUTPUT_TYPE_MAP_ANALIZER
 from .project_analyzer import ProjectAnalyzer
 from .project_generator import ProjectGenerator
 
 log = logger.Logger()
+
+
+class BuildWorker(QThread):
+    """Compila el proyecto sin bloquear la GUI."""
+
+    progress = pyqtSignal(str)
+    completed = pyqtSignal(bool, str, list)
+
+    def __init__(self, project_dir, only=(), platform="", offline=False):
+        super().__init__()
+        self.project_dir = project_dir
+        self.only = list(only)
+        self.platform = platform
+        self.offline = offline
+        self.cancelled = False
+        self.orchestrator = None
+
+    def run(self):
+        from ..builder.build_orchestrator import BuildOrchestrator
+
+        finished = []
+
+        def on_event(kind, step, text):
+            if kind == "output":
+                self.progress.emit(f"{step.component or step.name}: {text[:120]}")
+                return
+            if kind != "start":
+                finished.append(step.name)
+            total = len(self.orchestrator.steps)
+            self.progress.emit(f"[{len(finished)}/{total}] {step.description}")
+
+        try:
+            self.orchestrator = BuildOrchestrator(
+                self.project_dir, on_event=on_event, offline=self.offline
+            )
+            self.orchestrator.create_pipeline(only=self.only, platform=self.platform)
+            if self.cancelled:
+                self.completed.emit(False, "Compilación cancelada.", [])
+                return
+            success = self.orchestrator.run()
+            self.completed.emit(success, self.orchestrator.error, self.orchestrator.artifacts())
+        except Exception as e:
+            log.error(f"[BuildWorker] {e}")
+            self.completed.emit(False, str(e), [])
+
+    def cancel(self):
+        self.cancelled = True
+        if self.orchestrator:
+            self.orchestrator.cancel()
 
 
 class GenerateWorker(QThread):
@@ -116,15 +164,29 @@ class ProjectGeneratorDialog(QMainWindow):
         self.init_ui()
         # Después de self.init_ui(), agregar:
         self.setStyleSheet("""
-            QDialog {
+            QWidget {
                 background-color: #2b2b2b;
                 color: #f0f0f0;
             }
-            QLabel {
-                color: #f0f0f0;
+            QLabel, QCheckBox {
                 background-color: transparent;
             }
-            QLineEdit {
+            QListWidget, QComboBox, QSpinBox {
+                background-color: #3c3c3c;
+                border: 1px solid #5a5a5a;
+                border-radius: 3px;
+                padding: 3px;
+            }
+            QCheckBox::indicator, QListWidget::indicator {
+                width: 13px;
+                height: 13px;
+                border: 1px solid #9a9a9a;
+                background-color: #2b2b2b;
+            }
+            QCheckBox::indicator:checked, QListWidget::indicator:checked {
+                background-color: #4caf50;
+            }
+            QLineEdit, QPlainTextEdit {
                 background-color: #3c3c3c;
                 color: #f0f0f0;
                 border: 1px solid #5a5a5a;
@@ -194,13 +256,14 @@ class ProjectGeneratorDialog(QMainWindow):
         self.analyze_btn.setEnabled(False)
         info_layout.addWidget(self.analyze_btn)
 
-        self.build_all_btn = QPushButton("Construir todo (multi-lenguaje)")
-        self.build_all_btn.clicked.connect(self.build_all_projects)
-        self.build_all_btn.setEnabled(False)
-        info_layout.addWidget(self.build_all_btn)
-
         info_group.setLayout(info_layout)
         main_layout.addWidget(info_group)
+
+        self.build_panel = BuildPanel()
+        self.build_panel.build_requested.connect(self.build_all_projects)
+        self.build_panel.cancel_requested.connect(self.cancel_build)
+        self.build_panel.config_changed.connect(self._open_config_in_editor)
+        main_layout.addWidget(self.build_panel)
 
         self.target_list = QListWidget()
         self.target_list.setSelectionMode(QListWidget.MultiSelection)
@@ -409,27 +472,52 @@ class ProjectGeneratorDialog(QMainWindow):
                     self.enhance_btn.setEnabled(True)
 
     def build_all_projects(self):
-        """Ejecuta el pipeline de construcción multi-lenguaje."""
-        from ..builder.build_orchestrator import BuildOrchestrator
+        """Compila el proyecto completo en segundo plano."""
+        if not self.project_dir:
+            QMessageBox.warning(self, "Error", "Primero analiza el proyecto.")
+            return
+        if self.build_panel.components.count() and not self.build_panel.selected():
+            QMessageBox.warning(self, "Error", "Marca al menos un componente.")
+            return
+        if self.file_tabs.count():
+            self.save_files(quiet=True)
 
-        # Guardar archivos primero
-        self.save_files()
+        self.build_panel.set_running(True)
+        self.save_compile_btn.setEnabled(False)
+        self.info_label.setText("Analizando y construyendo el proyecto...")
+        self.build_worker = BuildWorker(
+            self.project_dir,
+            only=self.build_panel.restriction(),
+            platform=self.build_panel.platform.currentData(),
+            offline=self.build_panel.offline.isChecked(),
+        )
+        self.build_worker.progress.connect(self.info_label.setText)
+        self.build_worker.completed.connect(self.on_build_finished)
+        self.build_worker.start()
 
-        # Crear orquestador
-        orchestrator = BuildOrchestrator(self.project_dir)
-        orchestrator.create_pipeline(self.project_info)
+    def cancel_build(self):
+        """Detiene la compilación en curso."""
+        worker = getattr(self, "build_worker", None)
+        if worker and worker.isRunning():
+            self.info_label.setText("Cancelando...")
+            worker.cancel()
 
-        self.build_all_btn.setEnabled(False)
-        self.info_label.setText("Construyendo todo el proyecto...")
-
-        try:
-            if orchestrator.run():
-                QMessageBox.information(self, "Éxito", "Proyecto construido correctamente.")
-            else:
-                QMessageBox.critical(self, "Error", "Falló la construcción.")
-        finally:
-            self.build_all_btn.setEnabled(True)
-            self.info_label.setText("Listo")
+    def on_build_finished(self, success: bool, message: str, artifacts: list):
+        """Muestra el resultado de la compilación del proyecto."""
+        self.build_panel.set_running(False)
+        self.save_compile_btn.setEnabled(True)
+        if message == "Compilación cancelada.":
+            self.info_label.setText(message)
+            return
+        self.info_label.setText("✅ Proyecto construido" if success else "❌ Falló la construcción")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information if success else QMessageBox.Critical)
+        box.setWindowTitle("Éxito" if success else "Error de compilación")
+        box.setText("Proyecto construido correctamente." if success else message.split("\n")[0])
+        details = "\n".join(artifacts) if success else message
+        if details:
+            box.setDetailedText(details)
+        box.exec_()
 
     # ──────────────────────────────────────────────────────────
     # 1. ANÁLISIS DEL PROYECTO
@@ -507,7 +595,7 @@ class ProjectGeneratorDialog(QMainWindow):
             if reply == QMessageBox.Yes:
                 self.generate_files()
 
-        self.build_all_btn.setEnabled(True)
+        self.build_panel.load(self.project_dir)
         self.generate_btn.setEnabled(True)
         self.enhance_btn.setEnabled(True)
         self.analyze_btn.setEnabled(True)
@@ -516,6 +604,12 @@ class ProjectGeneratorDialog(QMainWindow):
         """Abre el archivo .compilador en el editor"""
         if not hasattr(self, "compilador") or not self.compilador:
             return
+
+        # Una pestaña anterior tendría el contenido viejo y lo volvería a guardar al compilar
+        for index in reversed(range(self.file_tabs.count())):
+            if self.file_tabs.tabText(index).lstrip("*") == ".compilador":
+                self.file_tabs.removeTab(index)
+        self.edited_files.pop(".compilador", None)
 
         config_path = str(self.compilador.config_path)
         if os.path.exists(config_path):
@@ -716,7 +810,7 @@ class ProjectGeneratorDialog(QMainWindow):
                 self.save_btn.setEnabled(False)
                 self.save_compile_btn.setEnabled(False)
 
-    def save_files(self):
+    def save_files(self, quiet: bool = False):
         """Guarda todos los archivos editados en el disco."""
         if not self.project_dir:
             QMessageBox.warning(self, "Error", "No hay directorio de proyecto.")
@@ -744,7 +838,8 @@ class ProjectGeneratorDialog(QMainWindow):
                 log.error(f"[ProjectGeneratorDialog] Error guardando {filename}: {e}")
                 QMessageBox.warning(self, "Error", f"Error guardando {filename}:\n{e}")
 
-        QMessageBox.information(self, "Guardado", f"Se guardaron {saved} archivos.")
+        if not quiet:
+            QMessageBox.information(self, "Guardado", f"Se guardaron {saved} archivos.")
         log.info(f"[ProjectGeneratorDialog] Archivos guardados: {saved}")
         self._save_state()
 
@@ -754,24 +849,8 @@ class ProjectGeneratorDialog(QMainWindow):
 
     def save_and_compile(self):
         """Guarda archivos y compila el proyecto según el tipo detectado."""
-        # Guardar archivos
-        self.save_files()
-
-        # Obtener información
-        project_type = self.project_info.get("project_type", "application")
-        language = self.project_info.get("main_language", "")
-        binary_target = self.project_info.get("binary_target")
-        main_file = self.project_info.get("main_files")
-
-        if isinstance(main_file, list) and main_file:
-            main_file = main_file[0]
-
-        # ── 1. DETECTAR COMANDO DE BUILD ──
-        build_command = self._detect_build_command(project_type, language, binary_target, main_file)
-
-        # Si no se detectó, usar el que vino de IA
-        if not build_command and self.build_command:
-            build_command = self.build_command
+        # La IA puede haber propuesto un comando; si no, se construye según el análisis
+        build_command = self.build_command
 
         if build_command:
             cmd_str = " ".join(build_command.get("cmd", []))
@@ -800,12 +879,12 @@ class ProjectGeneratorDialog(QMainWindow):
                     return
 
             # Ejecutar compilación
+            self.save_files(quiet=True)
             result = self._run_build_command(build_command)
 
         else:
-            # Fallback: CompilationEngine
-            output_type = self._detect_output_type(project_type, language, binary_target, main_file)
-            result = self._compile_with_engine(main_file, output_type)
+            self.build_all_projects()
+            return
 
         # ── 4. Mostrar resultado ──
         if result.get("success"):
@@ -850,220 +929,6 @@ class ProjectGeneratorDialog(QMainWindow):
             return cmd_edit.text()
         return ""
 
-    def _detect_output_type(
-        self, project_type: str, language: str, binary_target: str, main_file: str
-    ) -> str:
-        """Detecta automáticamente el tipo de salida según el proyecto."""
-        if binary_target:
-            return binary_target
-
-        if language == "python":
-            if project_type in ["library", "binary_extension"]:
-                if self._has_cpp_files():
-                    return "pyd"
-                return "whl"
-            return "exe"
-
-        elif language == "rust":
-            return "rlib" if project_type == "library" else "exe"
-
-        elif language in ["c", "cpp"]:
-            if project_type == "binary_extension":
-                return "dll" if os.name == "nt" else "so"
-            return "exe"
-
-        elif language == "go":
-            return "go-bin" if project_type == "library" else "exe"
-
-        elif language == "node":
-            return "nodepkg" if project_type == "library" else "nodebin"
-
-        return "exe"
-
-    def _has_cpp_files(self) -> bool:
-        """Verifica si el proyecto tiene archivos C/C++."""
-        source_files = self.project_info.get("source_files", [])
-        for entry in source_files:
-            if isinstance(entry, dict):
-                lang = entry.get("language", "")
-                if lang in ("c", "cpp"):
-                    return True
-            elif isinstance(entry, str):
-                if entry.endswith((".cpp", ".c", ".cc", ".cxx", ".h", ".hpp")):
-                    return True
-        return False
-
-    def _detect_build_command(
-        self, project_type: str, language: str, binary_target: str, main_file: str
-    ) -> Optional[Dict]:
-        """Detecta el comando de build apropiado para el proyecto."""
-        config_files = self.project_info.get("config_files", [])
-        project_dir = self.project_dir
-
-        # ── Python ──
-        if language == "python":
-            config_names = [e.get("name", "") if isinstance(e, dict) else e for e in config_files]
-            if "setup.py" in config_names and self._has_cpp_files():
-                return {
-                    "cmd": ["python", "setup.py", "build_ext", "--inplace"],
-                    "cwd": project_dir,
-                    "timeout": 300,
-                    "description": "Compilando extensión C++ con pybind11",
-                }
-            elif "pyproject.toml" in config_names:
-                if self._has_scikit_build():
-                    return {
-                        "cmd": ["python", "-m", "build", "--wheel"],
-                        "cwd": project_dir,
-                        "timeout": 600,
-                        "description": "Compilando con scikit-build",
-                    }
-                else:
-                    return {
-                        "cmd": ["python", "-m", "build"],
-                        "cwd": project_dir,
-                        "timeout": 300,
-                        "description": "Compilando con build (pyproject.toml)",
-                    }
-            elif "setup.py" in config_names:
-                return {
-                    "cmd": ["python", "setup.py", "build"],
-                    "cwd": project_dir,
-                    "timeout": 120,
-                    "description": "Construyendo biblioteca Python",
-                }
-            elif main_file and main_file.endswith(".py"):
-                return {
-                    "cmd": ["python", main_file],
-                    "cwd": project_dir,
-                    "timeout": 60,
-                    "description": f"Ejecutando {os.path.basename(main_file)}",
-                }
-
-        # ── Rust ──
-        elif language == "rust":
-            if "Cargo.toml" in [
-                e.get("name", "") if isinstance(e, dict) else e for e in config_files
-            ]:
-                return {
-                    "cmd": ["cargo", "build"],
-                    "cwd": project_dir,
-                    "timeout": 600,
-                    "description": "Compilando Rust con Cargo",
-                }
-
-        # ── C/C++ ──
-        elif language in ("c", "cpp"):
-            config_names = [e.get("name", "") if isinstance(e, dict) else e for e in config_files]
-
-            if "CMakeLists.txt" in config_names:
-                build_dir = os.path.join(project_dir, "build")
-                os.makedirs(build_dir, exist_ok=True)
-                return {
-                    "cmd": [
-                        "cmake",
-                        "-S",
-                        project_dir,
-                        "-B",
-                        build_dir,
-                        "&&",
-                        "cmake",
-                        "--build",
-                        build_dir,
-                    ],
-                    "cwd": build_dir,
-                    "timeout": 600,
-                    "description": "Compilando con CMake",
-                }
-            elif "Makefile" in config_names:
-                return {
-                    "cmd": ["make"],
-                    "cwd": project_dir,
-                    "timeout": 300,
-                    "description": "Compilando con Makefile",
-                }
-            elif main_file:
-                output_ext = ".exe" if os.name == "nt" else ""
-                output_name = os.path.splitext(os.path.basename(main_file))[0] + output_ext
-                compiler = "g++" if language == "cpp" else "gcc"
-                return {
-                    "cmd": [compiler, main_file, "-o", output_name],
-                    "cwd": project_dir,
-                    "timeout": 120,
-                    "description": f"Compilando {os.path.basename(main_file)} con {compiler}",
-                }
-
-        # ── Go ──
-        elif language == "go":
-            if "go.mod" in [e.get("name", "") if isinstance(e, dict) else e for e in config_files]:
-                return {
-                    "cmd": ["go", "build"],
-                    "cwd": project_dir,
-                    "timeout": 300,
-                    "description": "Compilando Go con módulo",
-                }
-            elif main_file:
-                return {
-                    "cmd": ["go", "build", main_file],
-                    "cwd": project_dir,
-                    "timeout": 120,
-                    "description": f"Compilando {os.path.basename(main_file)} con Go",
-                }
-
-        # ── Java ──
-        elif language == "java":
-            if "pom.xml" in [e.get("name", "") if isinstance(e, dict) else e for e in config_files]:
-                return {
-                    "cmd": ["mvn", "clean", "compile", "package"],
-                    "cwd": project_dir,
-                    "timeout": 600,
-                    "description": "Compilando con Maven",
-                }
-            elif main_file:
-                return {
-                    "cmd": ["javac", main_file],
-                    "cwd": project_dir,
-                    "timeout": 120,
-                    "description": f"Compilando {os.path.basename(main_file)} con javac",
-                }
-
-        # ── Node.js ──
-        elif language == "node":
-            if "package.json" in [
-                e.get("name", "") if isinstance(e, dict) else e for e in config_files
-            ]:
-                return {
-                    "cmd": ["npm", "start"],
-                    "cwd": project_dir,
-                    "timeout": 60,
-                    "description": "Ejecutando proyecto Node.js",
-                }
-            elif main_file:
-                return {
-                    "cmd": ["node", main_file],
-                    "cwd": project_dir,
-                    "timeout": 60,
-                    "description": f"Ejecutando {os.path.basename(main_file)} con Node.js",
-                }
-
-        return None
-
-    def _has_scikit_build(self) -> bool:
-        """Verifica si el proyecto usa scikit-build."""
-        try:
-            pyproject_path = os.path.join(self.project_dir, "pyproject.toml")
-            if os.path.exists(pyproject_path):
-                import tomllib
-
-                with open(pyproject_path, "rb") as f:
-                    data = tomllib.load(f)
-                    build_system = data.get("build-system", {})
-                    requires = build_system.get("requires", [])
-                    return any("scikit-build" in r for r in requires)
-        except Exception:
-            pass
-        return False
-
     def _run_build_command(self, build_info: Dict) -> Dict:
         """Ejecuta un comando de build y devuelve el resultado."""
         import subprocess
@@ -1080,7 +945,7 @@ class ProjectGeneratorDialog(QMainWindow):
 
         try:
             # "&&" separa comandos: se ejecutan en orden, sin shell, hasta el primer fallo
-            commands = [[]]
+            commands: List[List[str]] = [[]]
             for part in cmd:
                 if part == "&&":
                     commands.append([])
@@ -1132,7 +997,7 @@ class ProjectGeneratorDialog(QMainWindow):
         ]
 
         latest_file = None
-        latest_time = 0
+        latest_time = 0.0
         output_exts = list(OUTPUT_TYPE_MAP_ANALIZER.keys())
 
         for search_dir in search_dirs:
@@ -1149,52 +1014,6 @@ class ProjectGeneratorDialog(QMainWindow):
                                 latest_file = filepath
 
         return latest_file
-
-    def _compile_with_engine(self, main_file: str, output_type: str) -> Dict:
-        """Método fallback: compila usando CompilationEngine."""
-        detector = CompilerDetector()
-        tool = detector.get_tool_for_file(main_file)
-
-        if not tool:
-            return {
-                "success": False,
-                "stdout": "",
-                "stderr": f"No se encontró herramienta para {os.path.basename(main_file)}",
-                "returncode": -1,
-                "output_file": None,
-            }
-
-        engine = CompilationEngine()
-        output_dir = os.path.join(self.project_dir, "dist")
-        os.makedirs(output_dir, exist_ok=True)
-
-        ext_map = {
-            "exe": ".exe" if os.name == "nt" else "",
-            "pyd": ".pyd" if os.name == "nt" else ".so",
-            "dll": ".dll",
-            "so": ".so",
-            "jar": ".jar",
-            "whl": ".whl",
-            "rlib": ".rlib",
-            "go-bin": ".go-bin",
-            "nodebin": ".nodebin",
-            "nodepkg": ".nodepkg",
-        }
-        ext = ext_map.get(output_type, ".bin")
-        output_file = os.path.join(
-            output_dir, os.path.splitext(os.path.basename(main_file))[0] + ext
-        )
-
-        result = engine.compile(
-            file_path=main_file,
-            tool=tool,
-            output_path=output_file,
-            extra_args=[],
-            output_type=output_type,
-            release_mode=False,
-        )
-
-        return result
 
     def _show_post_compile_options(self, result: Dict):
         """Muestra opciones adicionales después de la compilación."""
@@ -1241,5 +1060,9 @@ class ProjectGeneratorDialog(QMainWindow):
 
     def closeEvent(self, event):
         """Guarda el estado al cerrar."""
+        worker = getattr(self, "build_worker", None)
+        if worker and worker.isRunning():
+            worker.cancel()
+            worker.wait()
         self._save_state()
         event.accept()

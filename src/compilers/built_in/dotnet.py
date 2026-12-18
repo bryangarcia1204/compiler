@@ -22,7 +22,7 @@ class DotnetStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
 
         if file_path.endswith(".cs"):
@@ -54,7 +54,7 @@ class DotnetStrategy(CompilerStrategy):
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         cmd = ["dotnet", "publish"]
         if output_path:
@@ -68,7 +68,7 @@ class DotnetStrategy(CompilerStrategy):
         cwd = os.path.dirname(file_path) if os.path.isfile(file_path) else None
         return cmd, cwd, []
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """Genera archivos de configuración para .NET."""
         project_name = os.path.basename(project_info.get("project_dir", "mi_proyecto"))
         files = {}

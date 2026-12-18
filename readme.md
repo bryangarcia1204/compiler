@@ -47,6 +47,17 @@
 
 ---
 
+## 📚 Documentación para Desarrolladores
+
+Si deseas contribuir al proyecto o extender sus funcionalidades, consulta nuestra nueva documentación técnica:
+
+- [📖 Guía General para Desarrolladores](docs/dev_docs/README.md)
+- [🧩 Guía de Creación de Plugins](docs/dev_docs/plugins/README.md)
+- [🤖 Integración y Uso de IA](docs/dev_docs/ai/README.md)
+- [🧪 Guía de Tests y Calidad](docs/dev_docs/tests/README.md)
+
+---
+
 ## 📦 Instalación
 
 ### Requisitos previos

@@ -1,4 +1,4 @@
-# src/compilers/builtin/__init__.py
+# src/compilers/built_in/__init__.py
 from .dotnet import DotnetStrategy
 from .gcc import GCCStrategy
 from .go import GoStrategy

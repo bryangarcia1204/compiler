@@ -2,6 +2,11 @@ import os
 from abc import ABC, abstractmethod
 from typing import Any, List, Optional, Tuple
 
+from ..utils import platform_info
+
+SHARED_TYPES = ("dll", "so", "dylib", "pyd")
+EXE_TYPES = ("exe", "bin", "go-bin", "rust-bin", "cargo-release")
+
 
 def static_library_paths(out: str) -> Tuple[str, str]:
     """Devuelve (objeto, librería) para generar una librería estática a partir de `out`."""
@@ -10,8 +15,27 @@ def static_library_paths(out: str) -> Tuple[str, str]:
         lib = out
     else:
         root = out
-        lib = out + (".lib" if os.name == "nt" else ".a")
-    return root + (".obj" if os.name == "nt" else ".o"), lib
+        lib = out + platform_info.static_lib_suffix()
+    return root + platform_info.object_suffix(), lib
+
+
+def native_output_path(out: str, output_type: str) -> str:
+    """
+    Nombre del archivo que genera un compilador nativo para `output_type` en este sistema:
+    .exe en Windows, .so/.pyd para módulos de Python, .o/.obj para objetos...
+    """
+    if output_type in EXE_TYPES or not output_type:
+        suffix = platform_info.exe_suffix()
+        return out if not suffix or out.lower().endswith(suffix) else out + suffix
+    if output_type in ("dll", "so", "dylib"):
+        ext = "." + output_type
+        return out if out.endswith(ext) else out + ext
+    if output_type == "pyd":
+        ext = platform_info.python_extension_suffix()
+        return out if out.endswith(ext) else out + ext
+    if output_type in ("obj", "o"):
+        return out + platform_info.object_suffix()
+    return out
 
 
 class CompilerStrategy(ABC):
@@ -39,7 +63,7 @@ class CompilerStrategy(ABC):
         output_type: str = "",
         release_mode: bool = False,
         target: str = "native",  # <-- NUEVO
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         """
         Construye el comando de compilación/ejecución.
 
@@ -53,7 +77,7 @@ class CompilerStrategy(ABC):
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
         target: str = "native",  # <-- NUEVO
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         """
         (Opcional) Construye el comando para empaquetar.
         Por defecto, usa build_command con output_type='exe'.

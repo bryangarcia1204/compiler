@@ -3,7 +3,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...utils.target_manager import TargetManager
-from ..base import CompilerStrategy, static_library_paths
+from ..base import CompilerStrategy, native_output_path, static_library_paths
 
 
 class GCCStrategy(CompilerStrategy):
@@ -23,7 +23,7 @@ class GCCStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         cmd = ["gcc"]
         out = output_path or os.path.splitext(file_path)[0]
@@ -64,7 +64,7 @@ class GCCStrategy(CompilerStrategy):
             post_actions = []
 
         if out and output_type not in ("a", "lib"):
-            cmd.extend(["-o", out])
+            cmd.extend(["-o", native_output_path(out, output_type)])
 
         if extra_args:
             cmd.extend(extra_args)
@@ -72,7 +72,7 @@ class GCCStrategy(CompilerStrategy):
         cmd.append(file_path)
         return cmd, None, post_actions
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """
         Genera archivos de configuración para C.
         """

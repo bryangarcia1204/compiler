@@ -4,6 +4,7 @@ Cliente para comunicarse con el marketplace de plugins.
 """
 
 import hashlib
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -23,7 +24,7 @@ class MarketClient:
 
     def __init__(self, repo_url: Optional[str] = None):
         self.repo_url = repo_url or self.DEFAULT_REPO_URL
-        self._cache = None
+        self._cache: Optional[Dict] = None
 
     def _load_repo(self) -> Dict:
         """Carga el repositorio de plugins."""
@@ -36,7 +37,8 @@ class MarketClient:
                 data = response.read().decode("utf-8")
                 self._cache = json.loads(data)
                 return self._cache
-        except Exception as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:  # red, timeout o JSON
+            url_error = str(e)
             log.debug(f"[MarketClient] No se pudo cargar desde URL: {e}")
 
         # Fallback: intentar archivo local
@@ -44,9 +46,16 @@ class MarketClient:
             with open(self.LOCAL_REPO_FILE, "r", encoding="utf-8") as f:
                 self._cache = json.load(f)
                 return self._cache
-        except Exception as e:
-            log.debug(f"[MarketClient] No se pudo cargar archivo local: {e}")
+        except FileNotFoundError:
+            local_error = f"no existe {self.LOCAL_REPO_FILE}"
+        except (OSError, ValueError) as e:
+            local_error = str(e)
 
+        # Sin catálogo: el mercado sale vacío, así que hay que decir por qué
+        log.warning(
+            f"[MarketClient] No hay catálogo de plugins. URL ({self.repo_url}): {url_error}. "
+            f"Archivo local: {local_error}"
+        )
         self._cache = {"plugins": []}
         return self._cache
 
@@ -95,7 +104,7 @@ class MarketClient:
             try:
                 with urllib.request.urlopen(download_url, timeout=10) as response:
                     content = response.read().decode("utf-8")
-            except Exception as e:
+            except (OSError, ValueError, http.client.HTTPException) as e:
                 log.error(f"[MarketClient] Error descargando {plugin_id}: {e}")
 
         # Fallback: usar el contenido embebido

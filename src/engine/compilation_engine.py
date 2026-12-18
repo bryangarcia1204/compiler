@@ -1,20 +1,26 @@
 # compilation_engine.py
 import os
-import platform
 import queue
+import re
 import shutil
 import subprocess
-from typing import Optional
+import sys
+from typing import Dict, List, Optional, Tuple
 
+from ..builder.native import args_for_file
+from ..builder.offline import is_network_error
+from ..compilers.base import native_output_path
 from ..compilers.registry import CompilerRegistry
 from ..detector.language_detector import LanguageDetector
-from ..utils import logger
+from ..utils import logger, platform_info
 from ..utils.args import split_args
+from ..utils.install_hints import tool_hint
+from .network_hints import network_hint
 
 log = logger.Logger()
 
 # Configuración multiplataforma para ocultar ventanas
-if platform.system() == "Windows":
+if sys.platform == "win32":
     CREATE_NO_WINDOW = 0x08000000
     STARTUP_INFO = subprocess.STARTUPINFO()
     STARTUP_INFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -29,7 +35,7 @@ class CompilationEngine:
 
     def __init__(self, project_dir: Optional[str] = None):
         self.process = None
-        self.output_queue = queue.Queue()
+        self.output_queue: queue.Queue = queue.Queue()
         self.project_dir = project_dir or os.getcwd()
         self.config = None
         self.detector = LanguageDetector()
@@ -171,16 +177,7 @@ class CompilationEngine:
         if tool.get("type") == "compiler":
             log.debug("[CompilationEngine] Fallback para C/C++ y otros lenguajes compilados")
             cmd = [tool["command"]]
-            out = out or os.path.splitext(file_path)[0]
-            if output_type in ("exe", "bin", "go-bin", "rust-bin", "cargo-release"):
-                out = out + (".exe" if os.name == "nt" and not out.endswith(".exe") else "")
-            elif output_type in ("dll", "so", "dylib"):
-                ext = {"dll": ".dll", "so": ".so", "dylib": ".dylib"}[output_type]
-                out = out + ext if not out.endswith(ext) else out
-            elif output_type in ("obj", "o"):
-                out = out + (".obj" if os.name == "nt" else ".o")
-            elif output_type == "pyd":
-                out = out + (".pyd" if os.name == "nt" else ".so")
+            out = native_output_path(out or os.path.splitext(file_path)[0], output_type)
             if output_type in ("dll", "so", "dylib", "pyd"):
                 cmd.append("-shared")
             if output_type in ("obj", "o"):
@@ -238,27 +235,130 @@ class CompilationEngine:
         release_mode=False,
         target="native",
     ):
-        """Alias para build_command_for."""
-        return self.build_command_for(
+        """
+        Como build_command_for, pero si el archivo es C/C++ y usa otros del proyecto añade
+        esas fuentes, sus rutas -I y las librerías con las que hay que enlazar.
+        """
+        extra_args = list(extra_args or [])
+        cmd, cwd, post_actions = self.build_command_for(
             file_path, tool, output_path, extra_args, output_type, release_mode, target
         )
+        if not cmd or not self._is_gcc_like(cmd) or not os.path.isfile(file_path):
+            return cmd, cwd, post_actions
+
+        objects_only = output_type in ("obj", "o", "a", "lib")
+        project_args = args_for_file(file_path, objects_only)
+        if any(a.startswith("-std=") for a in extra_args):
+            project_args = [a for a in project_args if not a.startswith("-std=")]
+        project_args = [a for a in project_args if a not in cmd]
+        shared = output_type in ("dll", "so", "dylib", "pyd")
+        # -fPIC solo hace falta (y solo se admite sin aviso) fuera de Windows
+        if shared and not platform_info.is_windows() and "-fPIC" not in cmd:
+            project_args.append("-fPIC")
+        # En macOS un módulo de Python no enlaza con libpython: los símbolos los da el intérprete
+        if output_type == "pyd" and platform_info.is_macos() and "dynamic_lookup" not in cmd:
+            project_args += ["-undefined", "dynamic_lookup"]
+        # El enlazador solo usa una librería si aparece después del código que la necesita
+        cmd = cmd + project_args
+        libraries = [a for a in cmd if a.startswith("-l")]
+        cmd = [a for a in cmd if not a.startswith("-l")] + list(dict.fromkeys(libraries))
+        return cmd, cwd, post_actions
+
+    @staticmethod
+    def _is_gcc_like(cmd):
+        name = os.path.splitext(os.path.basename(cmd[0]))[0].lower()
+        return bool(re.search(r"(^|-)(gcc|g\+\+|clang|clang\+\+|cc|c\+\+|zig)(-\d+)?$", name))
+
+    @staticmethod
+    def prepare_command(
+        cmd: List[str], cwd: Optional[str] = None
+    ) -> Tuple[List[str], Optional[Dict[str, str]]]:
+        """
+        Deja el comando listo para subprocess (lista, sin shell) en cualquier sistema:
+        quita el prefijo ["env", "K=V", ...] y devuelve esas variables en un entorno completo
+        (o None si no hay), y en Windows cambia npm, npx, pkg... por la ruta de su .cmd.
+        """
+        cmd, extra_env = platform_info.split_env_prefix(list(cmd))
+        cmd = platform_info.resolve_command(cmd)
+        env = {**os.environ, **extra_env} if extra_env else None
+        return cmd, env
+
+    @staticmethod
+    def explain_failure(cmd: List[str], output: str) -> str:
+        """Explicación para añadir a la salida de un comando fallido, o ""."""
+        if cmd and is_network_error(output):
+            return network_hint(cmd)
+        return ""
+
+    @staticmethod
+    def missing_tool_message(cmd: List[str]) -> str:
+        """Qué decir cuando el sistema no encuentra el programa del comando."""
+        name = cmd[0] if cmd else ""
+        message = f"No se encuentra '{name}'. Comprueba que está instalado y en el PATH."
+        hint = tool_hint(name) if name else ""
+        return f"{message}\nPara instalarlo: {hint}" if hint else message
 
     def _run_subprocess(self, cmd, cwd=None, timeout=None):
+        cmd, env = self.prepare_command(cmd, cwd)
         try:
             result = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
                 timeout=timeout,
                 cwd=cwd,
+                env=env,
                 creationflags=CREATE_NO_WINDOW,
                 startupinfo=STARTUP_INFO,
             )
-            return result.returncode, result.stdout, result.stderr
         except subprocess.TimeoutExpired:
             return -1, "", "Tiempo de ejecución excedido."
-        except Exception as e:
-            return -1, "", f"Error al ejecutar comando: {e}"
+        except FileNotFoundError:
+            if cwd and not os.path.isdir(cwd):
+                return -1, "", f"No existe la carpeta de trabajo: {cwd}"
+            return -1, "", self.missing_tool_message(cmd)
+        except (OSError, ValueError) as e:  # permisos, ejecutable no válido, argumento nulo
+            return -1, "", f"No se pudo ejecutar '{cmd[0]}': {e}"
+        stdout = self._text(result.stdout)
+        stderr = self._text(result.stderr)
+        if result.returncode != 0:
+            hint = self.explain_failure(cmd, stdout + "\n" + stderr)
+            if hint:
+                stderr = "\n".join(filter(None, [stderr, hint]))
+        return result.returncode, stdout, stderr
+
+    @staticmethod
+    def _text(data) -> str:
+        return data if isinstance(data, str) else platform_info.decode_output(data)
+
+    @staticmethod
+    def _cargo_executables(target_dir: str) -> List[str]:
+        """
+        Ejecutables que deja cargo en target/<perfil>/ (o target/<triple>/<perfil>/). No se
+        miran build/, deps/... (scripts de build y copias con hash) y, en Windows, donde
+        todo archivo "es ejecutable", solo los .exe.
+        """
+        skip = {"build", "deps", "incremental", ".fingerprint", "examples"}
+        found = []
+        for root, dirs, files in os.walk(target_dir):
+            dirs[:] = [d for d in dirs if d not in skip]
+            for name in files:
+                path = os.path.join(root, name)
+                if platform_info.is_windows():
+                    if name.lower().endswith(".exe"):
+                        found.append(path)
+                elif os.access(path, os.X_OK) and not os.path.splitext(name)[1]:
+                    found.append(path)
+        return found
+
+    @staticmethod
+    def _archiver_command(obj_path: str, lib_path: str) -> Optional[List[str]]:
+        """Comando para crear una librería estática con lo que haya instalado."""
+        for tool in ("ar", "llvm-ar"):
+            if shutil.which(tool):
+                return [tool, "rcs", lib_path, obj_path]
+        if platform_info.is_windows() and shutil.which("lib"):
+            return ["lib", "/nologo", f"/OUT:{lib_path}", obj_path]
+        return None
 
     def _perform_post_actions(self, post_actions, cwd=None):
         """Ejecuta acciones posteriores. Devuelve la lista de errores (vacía si todo fue bien)."""
@@ -268,12 +368,7 @@ class CompilationEngine:
             try:
                 if kind == "cargo_move":
                     dest = action[1]
-                    project_dir = cwd or "."
-                    candidates = []
-                    for root, dirs, files in os.walk(os.path.join(project_dir, "target")):
-                        for f in files:
-                            if os.access(os.path.join(root, f), os.X_OK):
-                                candidates.append(os.path.join(root, f))
+                    candidates = self._cargo_executables(os.path.join(cwd or ".", "target"))
                     if candidates:
                         src = sorted(candidates, key=os.path.getmtime)[-1]
                         shutil.move(src, dest)
@@ -281,14 +376,17 @@ class CompilationEngine:
                         errors.append("Cargo no generó ningún ejecutable en 'target'.")
                 elif kind == "archive":
                     obj_path, lib_path = action[1]
-                    if not shutil.which("ar"):
-                        errors.append("No se encontró 'ar' para crear la librería estática.")
+                    archiver = self._archiver_command(obj_path, lib_path)
+                    if not archiver:
+                        errors.append(
+                            "No se encontró 'ar', 'llvm-ar' ni 'lib' (MSVC) para crear "
+                            "la librería estática."
+                        )
                         continue
-                    result = subprocess.run(
-                        ["ar", "rcs", lib_path, obj_path], capture_output=True, text=True, cwd=cwd
-                    )
+                    result = subprocess.run(archiver, capture_output=True, cwd=cwd)
                     if result.returncode != 0:
-                        errors.append(f"No se pudo crear {lib_path}: {result.stderr}")
+                        detail = self._text(result.stderr) or self._text(result.stdout)
+                        errors.append(f"No se pudo crear {lib_path}: {detail}")
                 elif kind == "jar":
                     jar_path = action[1]
                     class_dir = action[2] or os.path.dirname(jar_path)

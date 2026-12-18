@@ -5,11 +5,13 @@ Soporta compilación cruzada a Windows, Linux, macOS y más.
 """
 
 import os
-import shutil
 from typing import Any, List, Optional, Tuple
 
 from src.compilers.base import CompilerStrategy
+from src.utils import logger
 from src.utils.target_manager import TargetManager
+
+log = logger.Logger()
 
 
 class PyOxidizerStrategy(CompilerStrategy):
@@ -29,7 +31,7 @@ class PyOxidizerStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         return self.build_package_command(file_path, output_path, extra_args, target, release_mode)
 
     def build_package_command(
@@ -39,12 +41,9 @@ class PyOxidizerStrategy(CompilerStrategy):
         extra_args: Optional[List[str]] = None,
         target: str = "native",
         release_mode: bool = False,
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         post_actions = []
-
-        if not shutil.which("pyoxidizer"):
-            return [], None, []
 
         cmd = ["pyoxidizer", "build"]
 
@@ -103,7 +102,11 @@ class PyOxidizerStrategy(CompilerStrategy):
             with open(config_path, "w", encoding="utf-8") as f:
                 f.write(self._generate_config_content(file_path, output_path, target, release_mode))
             return config_path
-        except Exception:
+        except OSError as e:
+            log.warning(
+                f"[PyOxidizer] No se pudo crear {config_path}: {e}. "
+                "Se ejecutará sin archivo de configuración."
+            )
             return None
 
     def _generate_config_content(

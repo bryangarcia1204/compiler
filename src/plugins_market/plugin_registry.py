@@ -4,9 +4,18 @@ Registro central de plugins activos y disponibles.
 """
 
 import json
+import os
+import shutil
+import tempfile
+import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Dict, List, Optional
+
+from ..utils import logger
+
+log = logger.Logger()
 
 
 class PluginStatus(Enum):
@@ -105,35 +114,91 @@ class PluginRegistry:
         if not self._loaded:
             self._load_registry()
 
-    def _load_registry(self) -> None:
-        """Carga el registro de plugins desde el archivo."""
-        registry_path = self._get_registry_path()
-        if registry_path.exists():
-            try:
-                with open(registry_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    for plugin_id, plugin_data in data.items():
-                        self._plugins[plugin_id] = PluginMetadata.from_dict(plugin_data)
-            except Exception as e:
-                from ..utils import logger
+    # Si no se pudo leer el archivo y tampoco guardar una copia, no se escribe encima
+    _save_blocked = False
+    # Copia del archivo dañado, si se hizo
+    backup_path: Optional[Path] = None
 
-                log = logger.Logger()
-                log.error(f"[PluginRegistry] Error cargando registro: {e}")
+    def _load_registry(self) -> None:
+        """
+        Carga el registro de plugins. Si el archivo está dañado, guarda una copia antes de
+        seguir: lo que no se pudo leer no se pierde al guardar de nuevo.
+        """
         self._loaded = True
+        registry_path = self._get_registry_path()
+        if not registry_path.exists():
+            return
+        try:
+            text = registry_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            self._keep_damaged(registry_path, f"no se pudo leer: {e}")
+            return
+
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            self._keep_damaged(registry_path, f"JSON no válido ({e})")
+            return
+        if not isinstance(data, dict):
+            self._keep_damaged(registry_path, "no contiene un objeto JSON {id: datos}")
+            return
+
+        skipped = []
+        for plugin_id, plugin_data in data.items():
+            try:
+                if not isinstance(plugin_data, dict):
+                    raise ValueError("los datos no son un objeto")
+                self._plugins[plugin_id] = PluginMetadata.from_dict(plugin_data)
+            except (ValueError, TypeError) as e:
+                skipped.append(f"{plugin_id} ({e})")
+        if skipped:
+            self._keep_damaged(registry_path, "entradas no válidas: " + ", ".join(skipped))
+
+    def _keep_damaged(self, registry_path: Path, reason: str) -> None:
+        """Copia el archivo dañado al lado; si no se puede, bloquea el guardado."""
+        backup = registry_path.with_name(
+            f"{registry_path.name}.danado-{time.strftime('%Y%m%d-%H%M%S')}"
+        )
+        try:
+            shutil.copy2(registry_path, backup)
+        except OSError as e:
+            self._save_blocked = True
+            log.error(
+                f"[PluginRegistry] {registry_path} está dañado ({reason}) y no se pudo copiar "
+                f"({e}). No se guardarán cambios en él hasta que se arregle o se borre."
+            )
+            return
+        self.backup_path = backup
+        log.warning(
+            f"[PluginRegistry] {registry_path} está dañado ({reason}). "
+            f"Se ha guardado una copia en {backup} y se sigue con lo que se pudo leer."
+        )
 
     def _save_registry(self) -> None:
-        """Guarda el registro de plugins."""
+        """Guarda el registro de plugins (de forma atómica: nunca queda a medio escribir)."""
         registry_path = self._get_registry_path()
+        if self._save_blocked:
+            log.error(
+                f"[PluginRegistry] No se guardan los cambios: {registry_path} está dañado "
+                "y no hay copia. Arréglalo o bórralo."
+            )
+            return
+        tmp_name = None
         try:
             registry_path.parent.mkdir(parents=True, exist_ok=True)
             data = {pid: p.to_dict() for pid, p in self._plugins.items()}
-            with open(registry_path, "w", encoding="utf-8") as f:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=registry_path.parent, suffix=".tmp", delete=False
+            ) as f:
+                tmp_name = f.name
                 json.dump(data, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            from ..utils import logger
-
-            log = logger.Logger()
-            log.error(f"[PluginRegistry] Error guardando registro: {e}")
+            os.replace(tmp_name, registry_path)
+            tmp_name = None
+        except OSError as e:
+            log.error(f"[PluginRegistry] Error guardando {registry_path}: {e}")
+        finally:
+            if tmp_name and os.path.exists(tmp_name):
+                os.remove(tmp_name)
 
     def _get_registry_path(self):
         from ..config.config_manager import CONFIG_DIR

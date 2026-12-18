@@ -5,9 +5,9 @@ Gestor de plugins: instalación, desinstalación, actualización.
 
 import re
 from datetime import datetime
-from pathlib import Path
 from typing import Dict, List, Optional, Type
 
+from ..compilers.plugin_paths import find_plugin_file, is_bundled, user_plugins_dir
 from ..utils import logger
 from .market_client import MarketClient
 from .plugin_loader import PluginLoader
@@ -19,7 +19,9 @@ log = logger.Logger()
 class PluginManager:
     """Gestiona la instalación, desinstalación y carga de plugins."""
 
-    PLUGINS_DIR = Path(__file__).parent.parent / "compilers" / "plugins"
+    # Los plugins nuevos van a la carpeta del usuario: la del programa puede ser de solo
+    # lectura o temporal (ejecutable de PyInstaller). Ver compilers/plugin_paths.py
+    PLUGINS_DIR = user_plugins_dir()
 
     def __init__(self):
         self.registry = PluginRegistry()
@@ -31,6 +33,9 @@ class PluginManager:
         """
         if not self._is_valid_id(plugin_id):
             log.error(f"[PluginManager] ID de plugin no válido: {plugin_id!r}")
+            return False
+
+        if self._clashes(plugin_id):
             return False
 
         # Verificar si ya está instalado
@@ -65,8 +70,8 @@ class PluginManager:
             self.PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
             with open(plugin_file, "w", encoding="utf-8") as f:
                 f.write(plugin_content)
-        except Exception as e:
-            log.error(f"[PluginManager] Error guardando plugin {plugin_id}: {e}")
+        except OSError as e:
+            log.error(f"[PluginManager] No se pudo guardar el plugin en {plugin_file}: {e}")
             return False
 
         # Registrar el plugin
@@ -105,12 +110,15 @@ class PluginManager:
         if not self._is_valid_id(plugin_id):
             log.error(f"[PluginManager] ID de plugin no válido: {plugin_id!r}")
             return False
-        plugin_file = self.PLUGINS_DIR / f"{plugin_id}.py"
-        if plugin_file.exists():
-            log.error(f"[PluginManager] Ya existe un plugin llamado {plugin_id}.")
+        if self._clashes(plugin_id):
             return False
-
-        plugin_file.write_text(code, encoding="utf-8")
+        plugin_file = self.PLUGINS_DIR / f"{plugin_id}.py"
+        try:
+            self.PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+            plugin_file.write_text(code, encoding="utf-8")
+        except OSError as e:
+            log.error(f"[PluginManager] No se pudo guardar el plugin en {plugin_file}: {e}")
+            return False
         strategy = PluginLoader.load_from_file(plugin_file)
         if not strategy:
             plugin_file.unlink()
@@ -131,6 +139,21 @@ class PluginManager:
         return self.load_plugin(plugin_id)
 
     @staticmethod
+    def _clashes(plugin_id: str) -> bool:
+        """True (y lo explica) si el id es de un plugin incluido o ya hay un archivo con él."""
+        if is_bundled(plugin_id):
+            log.error(
+                f"[PluginManager] '{plugin_id}' es un plugin incluido en el programa: "
+                "elige otro nombre."
+            )
+            return True
+        existing = find_plugin_file(plugin_id)
+        if existing.is_file():
+            log.error(f"[PluginManager] Ya existe un plugin llamado {plugin_id}: {existing}")
+            return True
+        return False
+
+    @staticmethod
     def _is_valid_id(plugin_id: str) -> bool:
         """El ID se usa como nombre de archivo: no puede contener rutas."""
         return re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", plugin_id or "") is not None
@@ -139,6 +162,12 @@ class PluginManager:
         """Desinstala un plugin."""
         if not self._is_valid_id(plugin_id):
             log.error(f"[PluginManager] ID de plugin no válido: {plugin_id!r}")
+            return False
+        if is_bundled(plugin_id):
+            log.error(
+                f"[PluginManager] '{plugin_id}' viene con el programa y no se puede desinstalar. "
+                "Puedes desactivarlo."
+            )
             return False
         if not self.registry.is_installed(plugin_id):
             log.warning(f"[PluginManager] Plugin {plugin_id} no está instalado.")
@@ -154,13 +183,14 @@ class PluginManager:
 
         PluginLoader.unload_plugin(plugin_id)
 
-        # Eliminar el archivo
-        plugin_file = self.PLUGINS_DIR / f"{plugin_id}.py"
+        # Eliminar el archivo (en la carpeta del usuario o, si lo instaló una versión
+        # anterior, en la del programa)
+        plugin_file = find_plugin_file(plugin_id)
         try:
             if plugin_file.exists():
                 plugin_file.unlink()
-        except Exception as e:
-            log.error(f"[PluginManager] Error eliminando plugin {plugin_id}: {e}")
+        except OSError as e:
+            log.error(f"[PluginManager] Error eliminando {plugin_file}: {e}")
 
         # Eliminar del registro
         self.registry.remove_plugin(plugin_id)

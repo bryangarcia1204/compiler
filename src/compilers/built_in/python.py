@@ -2,7 +2,7 @@
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from ...utils import logger
+from ...utils import logger, platform_info
 from ..base import CompilerStrategy
 
 log = logger.Logger()
@@ -25,9 +25,9 @@ class PythonStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
-        cmd = ["python", file_path]
+        cmd = [*platform_info.python_command(), file_path]
         if extra_args:
             cmd.extend(extra_args)
         return cmd, None, []
@@ -38,13 +38,13 @@ class PythonStrategy(CompilerStrategy):
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         if target != "native":
             log.warning(
                 f"[Python] PyInstaller no soporta cross-compilation a {target}. Se usará el target nativo."
             )
-        cmd = ["pyinstaller", "--onefile", "--noconsole"]
+        cmd = [*platform_info.pyinstaller_command(), "--onefile", "--noconsole"]
         if output_path:
             base_dir = os.path.dirname(output_path)
             if base_dir:
@@ -57,7 +57,7 @@ class PythonStrategy(CompilerStrategy):
         cmd.append(file_path)
         return cmd, None, []
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """
         Genera archivos de configuración para Python, incluyendo
         flags de compilación cruzada si es necesario.
@@ -81,10 +81,10 @@ class PythonStrategy(CompilerStrategy):
 
         # ── setup.py (si es librería o extensión) ──
         if project_type in ("library", "extension"):
-            # Si hay targets múltiples, añadir comentario en setup.py
+            # Si el target no es el nativo, dejarlo anotado en setup.py
             target_info = ""
-            if targets and len(targets) > 1:
-                target_info = f"\n# Targets: {', '.join(targets)}"
+            if target and target != "native":
+                target_info = f"\n# Target: {target}"
             files["setup.py"] = self._setup_py(project_name, project_info) + target_info
 
         return files

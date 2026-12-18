@@ -36,12 +36,13 @@ from .config.compilador_config import CompiladorConfig
 from .config.config_manager import load_config, save_config
 from .detector.compiler_detector import CompilerDetector
 from .detector.language_detector import LanguageDetector
-from .engine.compilation_engine import CompilationEngine
+from .engine.compilation_engine import CREATE_NO_WINDOW, CompilationEngine
 from .utils import logger as logger
 from .utils.args import split_args
 from .utils.argument_suggester import ArgumentSuggester
 from .utils.error_parser import ErrorParser
 from .utils.output_types import OUTPUT_TYPE_MAP
+from .utils.platform_info import decode_output
 from .utils.target_manager import TargetManager
 
 load_dotenv()
@@ -188,26 +189,42 @@ class CompileWorker(QThread):
                 )
                 return
 
-            self._process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                universal_newlines=True,
-                cwd=cwd,
-            )
+            # Lista y sin shell en todos los sistemas; en Windows, los .cmd por su ruta
+            cmd, env = self.engine.prepare_command(cmd, cwd)
+            try:
+                self._process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=cwd,
+                    env=env,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            except FileNotFoundError:
+                missing = self.engine.missing_tool_message(cmd)
+                if cwd and not os.path.isdir(cwd):
+                    missing = f"No existe la carpeta de trabajo: {cwd}"
+                self.finished.emit(
+                    {
+                        "success": False,
+                        "stdout": "",
+                        "stderr": missing,
+                        "returncode": -1,
+                        "output_file": None,
+                    }
+                )
+                return
 
             def read_stream(stream, signal_emit, buffer_list):
+                # En binario y decodificando cada línea: la salida de un compilador no
+                # siempre está en la codificación del sistema (en Windows, casi nunca)
                 try:
-                    for line in iter(stream.readline, ""):
-                        if line == "":
-                            break
-                        cleaned = line.rstrip("\n")
+                    for raw in iter(stream.readline, b""):
+                        cleaned = decode_output(raw).rstrip("\r\n")
                         buffer_list.append(cleaned)
                         signal_emit.emit(cleaned)
                     stream.close()
-                except Exception as e:
+                except (OSError, ValueError) as e:
                     buffer_list.append(f"Error leyendo stream: {e}")
                     signal_emit.emit(f"Error leyendo stream: {e}")
 
@@ -230,6 +247,11 @@ class CompileWorker(QThread):
 
             stdout_text = "\n".join(self._stdout_buffer)
             stderr_text = "\n".join(self._stderr_buffer)
+            if returncode != 0:
+                hint = self.engine.explain_failure(cmd, stdout_text + "\n" + stderr_text)
+                if hint:
+                    stderr_text = "\n".join(filter(None, [stderr_text, hint]))
+                    self.line_stderr.emit(hint)
 
             output_file = self.output_path
             if returncode == 0 and post_actions:
@@ -275,7 +297,7 @@ class CompileWorker(QThread):
             fail = {
                 "success": False,
                 "stdout": "",
-                "stderr": f"Error al ejecutar el comando: {str(e)}",
+                "stderr": f"Error al ejecutar el comando: {e!s}",
                 "returncode": -1,
                 "output_file": None,
             }

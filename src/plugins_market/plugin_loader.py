@@ -7,13 +7,15 @@ Integración completa con PluginManager y PluginRegistry.
 
 import importlib
 import importlib.util
-import inspect
+import pkgutil
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Type
 
 from ..compilers.base import CompilerStrategy
+from ..compilers.plugin_check import module_strategy_problem, strategy_class_problem
+from ..compilers.plugin_paths import add_user_dir, find_plugin_file, plugin_dirs, user_plugins_dir
 from ..compilers.registry import CompilerRegistry
 from ..utils import logger
 from .plugin_registry import PluginRegistry, PluginStatus
@@ -24,7 +26,8 @@ log = logger.Logger()
 class PluginLoader:
     """Cargador dinámico de plugins con integración completa."""
 
-    PLUGINS_DIR = Path(__file__).parent.parent / "compilers" / "plugins"
+    # Donde se guardan los plugins nuevos (la carpeta del usuario, ver plugin_paths)
+    PLUGINS_DIR = user_plugins_dir()
     _loaded_plugins: Dict[str, Type[CompilerStrategy]] = {}
     _callbacks: List[Callable] = []
 
@@ -65,21 +68,22 @@ class PluginLoader:
                 sys.modules[module_name] = module
                 spec.loader.exec_module(module)
 
-            # Buscar STRATEGY_CLASS
-            if hasattr(module, "STRATEGY_CLASS"):
-                strategy_class = getattr(module, "STRATEGY_CLASS")
-                if inspect.isclass(strategy_class) and issubclass(strategy_class, CompilerStrategy):
-                    log.debug(f"[PluginLoader] Plugin cargado: {strategy_class.__name__}")
-                    return strategy_class
-                else:
-                    log.error(
-                        "[PluginLoader] STRATEGY_CLASS no es una subclase de CompilerStrategy"
-                    )
-            else:
+            if not hasattr(module, "STRATEGY_CLASS"):
                 log.warning(f"[PluginLoader] No se encontró STRATEGY_CLASS en {filepath.name}")
+                return None
+            strategy_class = module.STRATEGY_CLASS
+            problem = strategy_class_problem(strategy_class)
+            if problem:
+                log.error(f"[PluginLoader] {filepath.name}: {problem}")
+                return None
+            log.debug(f"[PluginLoader] Plugin cargado: {strategy_class.__name__}")
+            return strategy_class
 
         except Exception as e:
-            log.error(f"[PluginLoader] Error cargando plugin {filepath.name}: {e}")
+            # Código de terceros: cualquier fallo al importarlo deja el plugin sin cargar
+            log.error(
+                f"[PluginLoader] Error cargando plugin {filepath.name}: {type(e).__name__}: {e}"
+            )
 
         return None
 
@@ -91,7 +95,7 @@ class PluginLoader:
         Returns:
             Lista de clases de estrategia cargadas.
         """
-        loaded = []
+        loaded: List[Type[CompilerStrategy]] = []
         if not directory.exists():
             log.warning(f"[PluginLoader] Directorio no existe: {directory}")
             return loaded
@@ -123,79 +127,54 @@ class PluginLoader:
         cls._loaded_plugins.clear()
         inactive = {p.id for p in registry.get_all_plugins() if not p.active} if registry else set()
 
-        # Primero, intentar importar plugins que ya están en el paquete
-        # (los que no están en el directorio de plugins)
+        # Los módulos del paquete de plugins
         try:
-            import pkgutil
-
             import src.compilers.plugins as plugins_package
-
+        except Exception as e:
+            log.error(f"[PluginLoader] No se pudo importar la carpeta de plugins: {e}")
+        else:
+            add_user_dir(plugins_package.__path__)
             for module_info in pkgutil.iter_modules(
                 plugins_package.__path__, prefix="src.compilers.plugins."
             ):
-                if module_info.name.rsplit(".", 1)[-1] in inactive:
+                plugin_id = module_info.name.rsplit(".", 1)[-1]
+                if plugin_id in inactive:
                     continue
                 try:
                     module = importlib.import_module(module_info.name)
-                    if hasattr(module, "STRATEGY_CLASS"):
-                        strategy_class = getattr(module, "STRATEGY_CLASS")
-                        if inspect.isclass(strategy_class) and issubclass(
-                            strategy_class, CompilerStrategy
-                        ):
-                            CompilerRegistry.register(strategy_class)
-                            plugin_id = module_info.name.split(".")[-1]
-                            cls._loaded_plugins[plugin_id] = strategy_class
-                            loaded += 1
-                            log.debug(f"[PluginLoader] Plugin {plugin_id} cargado desde paquete")
                 except Exception as e:
-                    log.error(f"[PluginLoader] Error cargando plugin del paquete: {e}")
-        except ImportError as e:
-            log.error(f"Error importando plagins: {e}")
+                    log.error(
+                        f"[PluginLoader] Error cargando el plugin {plugin_id}: "
+                        f"{type(e).__name__}: {e}"
+                    )
+                    continue
+                problem = module_strategy_problem(module)
+                if problem:
+                    log.warning(f"[PluginLoader] Plugin {plugin_id} sin cargar: {problem}")
+                    continue
+                CompilerRegistry.register(module.STRATEGY_CLASS)
+                cls._loaded_plugins[plugin_id] = module.STRATEGY_CLASS
+                loaded += 1
+                log.debug(f"[PluginLoader] Plugin {plugin_id} cargado desde paquete")
 
-        # Luego, cargar plugins del directorio
-        for file in cls.PLUGINS_DIR.glob("*.py"):
-            if file.name.startswith("__"):
-                continue
-
+        # Archivos de la carpeta que no se cargaron como módulo del paquete
+        files = [
+            f for folder in plugin_dirs() if folder.is_dir() for f in sorted(folder.glob("*.py"))
+        ]
+        for file in files:
             plugin_id = file.stem
-            if plugin_id in inactive:
+            if file.name.startswith("__") or plugin_id in inactive:
                 continue
-            strategy_class = cls.load_from_file(file)
-
-            if strategy_class:
-                try:
-                    CompilerRegistry.register(strategy_class)
-                    cls._loaded_plugins[plugin_id] = strategy_class
-                    loaded += 1
-
-                    # Actualizar estado en registry si se proporciona
-                    if registry:
-                        plugin = registry.get_plugin(plugin_id)
-                        if plugin:
-                            plugin.status = PluginStatus.ACTIVE
-                            plugin.active = True
-                            registry.update_plugin(plugin_id, plugin)
-                        else:
-                            # Si no está registrado, crearlo con estado activo
-                            from .plugin_registry import PluginMetadata
-
-                            metadata = PluginMetadata(
-                                id=plugin_id,
-                                name=file.stem.replace("_", " ").title(),
-                                version="0.0.1",
-                                description=f"Plugin {file.stem} cargado automáticamente",
-                                author="Unknown",
-                                installed_at=datetime.now().isoformat(),
-                                active=True,
-                                status=PluginStatus.ACTIVE,
-                                strategy_class=strategy_class.__name__,
-                            )
-                            registry.add_plugin(metadata)
-
-                    log.debug(f"[PluginLoader] Plugin {plugin_id} cargado y registrado")
-
-                except Exception as e:
-                    log.error(f"[PluginLoader] Error registrando plugin {plugin_id}: {e}")
+            if plugin_id not in cls._loaded_plugins:
+                strategy_class = cls.load_from_file(file)
+                if not strategy_class:
+                    continue
+                CompilerRegistry.register(strategy_class)
+                cls._loaded_plugins[plugin_id] = strategy_class
+                loaded += 1
+                log.debug(f"[PluginLoader] Plugin {plugin_id} cargado desde archivo")
+            if registry:
+                cls._mark_active(registry, plugin_id, cls._loaded_plugins[plugin_id], True)
 
         log.debug(f"[PluginLoader] Cargados {loaded} plugins")
         cls._notify_callbacks()
@@ -213,51 +192,76 @@ class PluginLoader:
         Returns:
             True si se cargó correctamente, False en caso contrario.
         """
-        # Primero, intentar importar como módulo del paquete
+        # Primero, como módulo del paquete de plugins
+        module_name = f"src.compilers.plugins.{plugin_id}"
         try:
-            module = importlib.import_module(f"src.compilers.plugins.{plugin_id}")
-            if hasattr(module, "STRATEGY_CLASS"):
-                strategy_class = getattr(module, "STRATEGY_CLASS")
-                if inspect.isclass(strategy_class) and issubclass(strategy_class, CompilerStrategy):
-                    CompilerRegistry.register(strategy_class)
-                    cls._loaded_plugins[plugin_id] = strategy_class
-                    if registry:
-                        plugin = registry.get_plugin(plugin_id)
-                        if plugin:
-                            plugin.status = PluginStatus.ACTIVE
-                            plugin.active = True
-                            registry.update_plugin(plugin_id, plugin)
-                    log.info(f"[PluginLoader] Plugin {plugin_id} cargado desde paquete")
-                    cls._notify_callbacks()
-                    return True
-        except ImportError:
-            pass
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as e:
+            if e.name != module_name:
+                # El plugin existe, pero importa algo que no está instalado
+                log.error(f"[PluginLoader] {plugin_id} necesita el módulo '{e.name}', que falta")
+                return False
+            module = None  # no está en el paquete: se busca el archivo
+        except Exception as e:
+            log.error(f"[PluginLoader] Error importando {plugin_id}: {type(e).__name__}: {e}")
+            return False
+
+        if module is not None:
+            problem = module_strategy_problem(module)
+            if problem:
+                log.error(f"[PluginLoader] Plugin {plugin_id} sin cargar: {problem}")
+                return False
+            CompilerRegistry.register(module.STRATEGY_CLASS)
+            cls._loaded_plugins[plugin_id] = module.STRATEGY_CLASS
+            if registry:
+                cls._mark_active(registry, plugin_id, module.STRATEGY_CLASS)
+            log.info(f"[PluginLoader] Plugin {plugin_id} cargado desde paquete")
+            cls._notify_callbacks()
+            return True
 
         # Si no está en el paquete, cargar desde archivo
-        filepath = cls.PLUGINS_DIR / f"{plugin_id}.py"
+        filepath = find_plugin_file(plugin_id)
         strategy_class = cls.load_from_file(filepath)
 
-        if strategy_class:
-            try:
-                CompilerRegistry.register(strategy_class)
-                cls._loaded_plugins[plugin_id] = strategy_class
+        if not strategy_class:
+            return False
+        CompilerRegistry.register(strategy_class)  # load_from_file ya la validó
+        cls._loaded_plugins[plugin_id] = strategy_class
+        if registry:
+            cls._mark_active(registry, plugin_id, strategy_class)
+        log.info(f"[PluginLoader] Plugin {plugin_id} cargado y registrado")
+        cls._notify_callbacks()
+        return True
 
-                if registry:
-                    plugin = registry.get_plugin(plugin_id)
-                    if plugin:
-                        plugin.status = PluginStatus.ACTIVE
-                        plugin.active = True
-                        registry.update_plugin(plugin_id, plugin)
+    @staticmethod
+    def _mark_active(
+        registry: PluginRegistry,
+        plugin_id: str,
+        strategy_class: Type[CompilerStrategy],
+        create: bool = False,
+    ) -> None:
+        """Marca el plugin como activo en el registro; con create, lo añade si no estaba."""
+        plugin = registry.get_plugin(plugin_id)
+        if plugin:
+            plugin.status = PluginStatus.ACTIVE
+            plugin.active = True
+            registry.update_plugin(plugin_id, plugin)
+        elif create:
+            from .plugin_registry import PluginMetadata
 
-                log.info(f"[PluginLoader] Plugin {plugin_id} cargado y registrado")
-                cls._notify_callbacks()
-                return True
-
-            except Exception as e:
-                log.error(f"[PluginLoader] Error registrando {plugin_id}: {e}")
-                return False
-
-        return False
+            registry.add_plugin(
+                PluginMetadata(
+                    id=plugin_id,
+                    name=plugin_id.replace("_", " ").title(),
+                    version="0.0.1",
+                    description=f"Plugin {plugin_id} cargado automáticamente",
+                    author="Unknown",
+                    installed_at=datetime.now().isoformat(),
+                    active=True,
+                    status=PluginStatus.ACTIVE,
+                    strategy_class=strategy_class.__name__,
+                )
+            )
 
     @classmethod
     def unload_plugin(cls, plugin_id: str) -> bool:
@@ -369,7 +373,7 @@ class {name.capitalize()}Strategy(CompilerStrategy):
         output_type: str = 'exe',
         release_mode: bool = False,
         target: str = 'native'
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         """
         Construye el comando de compilación para {name}.
         """

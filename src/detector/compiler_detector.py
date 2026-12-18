@@ -4,14 +4,16 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import threading
 
 from ..utils import logger
+from ..utils.install_hints import pip_command, tool_hint
 
 log = logger.Logger()
 
 # Configuración multiplataforma para ocultar ventanas
-if platform.system() == "Windows":
+if sys.platform == "win32":
     CREATE_NO_WINDOW = 0x08000000
     STARTUP_INFO = subprocess.STARTUPINFO()
     STARTUP_INFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -79,7 +81,7 @@ _BASIC_TOOLS = [
     ("G++", "g++", ["--version"], [".cpp", ".cc", ".cxx"], "compiler"),
     ("Clang", "clang", ["--version"], [".c", ".cpp", ".cc", ".cxx"], "compiler"),
     ("Zig", "zig", ["version"], [".c", ".cpp", ".zig"], "compiler"),
-    ("Python", "python", ["--version"], [".py"], "interpreter"),
+    ("Python", PYTHON_CMD or "python", ["--version"], [".py"], "interpreter"),
     ("Node.js", "node", ["--version"], [".js"], "interpreter"),
 ]
 
@@ -497,18 +499,14 @@ class CompilerDetector:
     @staticmethod
     def get_installation_suggestion(tool_name):
         """Devuelve un comando o URL para instalar la herramienta."""
-        suggestions = {
-            "PyInstaller": "pip install pyinstaller",
-            "python-build": "pip install build",
-            "pkg": "npm install -g pkg",
+        pip_tools = {"PyInstaller": "pyinstaller", "python-build": "build"}
+        others = {
+            "pkg": "npm install -g @yao-pkg/pkg",
             "wasm-pack": "cargo install wasm-pack",
-            "emscripten": "emsdk install latest",
-            "cargo": 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh',
-            "go": "https://golang.org/dl/",
-            "java": "https://adoptium.net/",
-            "dotnet": "https://dotnet.microsoft.com/download",
-            "maven": "https://maven.apache.org/download.cgi",
-            "gradle": "https://gradle.org/install/",
-            "MSVC": "Instalar Visual Studio Build Tools desde https://visualstudio.microsoft.com/visual-cpp-build-tools/",
         }
-        return suggestions.get(tool_name, f"Instalar {tool_name} según documentación oficial")
+        if tool_name in pip_tools:
+            python = "" if getattr(sys, "frozen", False) else sys.executable
+            return pip_command([pip_tools[tool_name]], python)
+        aliases = {"maven": "mvn", "MSVC": "cl", "emscripten": "emcc"}
+        suggestion = others.get(tool_name) or tool_hint(aliases.get(tool_name, tool_name))
+        return suggestion or f"Instalar {tool_name} según documentación oficial"

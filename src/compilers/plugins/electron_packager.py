@@ -5,7 +5,6 @@ Soporta multi-target vía flags.
 """
 
 import os
-import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.compilers.base import CompilerStrategy
@@ -28,7 +27,7 @@ class ElectronPackagerStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         """
         Electron-Packager genera ejecutables, no compila en sí.
         Usamos build_package_command.
@@ -41,11 +40,8 @@ class ElectronPackagerStrategy(CompilerStrategy):
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
-
-        if not shutil.which("npx"):
-            return [], None, []
 
         app_name = os.path.splitext(os.path.basename(file_path))[0]
         src_dir = os.path.dirname(file_path) or "."
@@ -77,7 +73,7 @@ class ElectronPackagerStrategy(CompilerStrategy):
 
         return cmd, None, []
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """Genera archivos de configuración para PyInstaller."""
         # PyInstaller no necesita archivos de configuración específicos
         return {}

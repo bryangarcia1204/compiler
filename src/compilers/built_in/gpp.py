@@ -3,7 +3,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...utils.target_manager import TargetManager
-from ..base import CompilerStrategy, static_library_paths
+from ..base import CompilerStrategy, native_output_path, static_library_paths
 
 
 class GPPStrategy(CompilerStrategy):
@@ -23,7 +23,7 @@ class GPPStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         post_actions = []
         cmd = ["g++"]
@@ -45,18 +45,11 @@ class GPPStrategy(CompilerStrategy):
                     if prefix:
                         cmd = [f"{prefix}g++"]
 
-        if output_type in ("exe", "bin", "go-bin", "rust-bin", "cargo-release"):
-            out = out + (".exe" if os.name == "nt" and not out.endswith(".exe") else "")
-        elif output_type in ("dll", "so", "dylib"):
-            ext = {"dll": ".dll", "so": ".so", "dylib": ".dylib"}[output_type]
-            out = out + ext if not out.endswith(ext) else out
-        elif output_type in ("obj", "o"):
-            out = out + (".obj" if os.name == "nt" else ".o")
-        elif output_type == "pyd":
-            out = out + (".pyd" if os.name == "nt" else ".so")
-        elif output_type in ("a", "lib"):
+        if output_type in ("a", "lib"):
             out, lib_path = static_library_paths(out)
             post_actions = [("archive", (out, lib_path))]
+        else:
+            out = native_output_path(out, output_type)
 
         if output_type in ("dll", "so", "dylib", "pyd"):
             cmd.append("-shared")
@@ -73,7 +66,7 @@ class GPPStrategy(CompilerStrategy):
             cmd.extend(extra_args)
         return cmd, None, post_actions
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """
         Genera archivos de configuración para C++.
         """

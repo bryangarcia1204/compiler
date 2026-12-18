@@ -23,13 +23,13 @@ class GoStrategy(CompilerStrategy):
         output_type: str = "exe",
         release_mode: bool = False,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         out = output_path or os.path.splitext(file_path)[0]
 
-        # Go cross-compilation via environment variables
+        # Go compila para otra plataforma con las variables GOOS y GOARCH
+        env: Dict[str, str] = {}
         if target != "native":
-            env = {}
             target_info = TargetManager.get_target(target)
             if target_info:
                 goos_map = {
@@ -59,11 +59,11 @@ class GoStrategy(CompilerStrategy):
         if extra_args:
             cmd.extend(extra_args)
 
-        # Las variables de entorno se pasan en el proceso hijo (no en cmd)
-        if target != "native":
-            return cmd, None, [], env
-        else:
-            return cmd, None, []
+        # El contrato (cmd, cwd, post_actions) no lleva entorno: se usa el prefijo "env", que
+        # CompilationEngine.prepare_command convierte en variables (también en Windows)
+        if env:
+            cmd = ["env", *(f"{k}={v}" for k, v in env.items()), *cmd]
+        return cmd, None, []
 
     def build_package_command(
         self,
@@ -71,7 +71,7 @@ class GoStrategy(CompilerStrategy):
         output_path: Optional[str] = None,
         extra_args: Optional[List[str]] = None,
         target: str = "native",
-    ) -> Tuple[List[str], Optional[str], List[Tuple[str, Any]]]:
+    ) -> Tuple[List[str], Optional[str], List[Tuple[Any, ...]]]:
         extra_args = extra_args or []
         out = output_path or os.path.splitext(file_path)[0]
         cmd = ["go", "build", "-o", out, file_path]
@@ -79,7 +79,7 @@ class GoStrategy(CompilerStrategy):
             cmd.extend(extra_args)
         return cmd, None, []
 
-    def generate_config_files(self, project_info: Dict, targets: List[str]) -> Dict[str, str]:
+    def generate_config_files(self, project_info: Dict, target: str = "native") -> Dict[str, str]:
         """Genera archivos de configuración para Go."""
         project_name = os.path.basename(project_info.get("project_dir", "mi_proyecto"))
         files = {}

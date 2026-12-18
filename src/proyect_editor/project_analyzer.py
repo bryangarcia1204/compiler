@@ -19,10 +19,11 @@ try:
     import tomllib  # Python 3.11+
 except ImportError:
     try:
-        import tomli as tomllib
+        import tomli as tomllib  # type: ignore[no-redef]
     except ImportError:
         tomllib = None
 
+from ..builder.scanner import CODE_LANGUAGES, is_secondary, walk_project
 from ..utils import logger
 from ..utils.ai_client import AIClient
 
@@ -165,139 +166,35 @@ CONFIG_FILES = {
     "swift": ["Package.swift", "*.xcodeproj"],
 }
 
-# Lenguajes compilados a binarios nativos
-COMPILED_TO_NATIVE = {"c", "c++", "rust", "go", "zig", "nim", "odin", "vlang", "d"}
-
-# Lenguajes que compilan a bytecode (Java, C#, etc.)
-COMPILED_TO_BYTECODE = {"java", "csharp", "kotlin", "scala", "fsharp", "vbnet"}
-
-# Lenguajes interpretados
-INTERPRETED = {
-    "python",
-    "javascript",
-    "typescript",
-    "php",
-    "ruby",
-    "perl",
-    "lua",
-    "r",
-    "bash",
-    "powershell",
-    "elixir",
-    "erlang",
-    "haskell",
+# Librerías que delatan el tipo de proyecto: (nombres, peso)
+TYPE_LIBRARIES = {
+    "web": (
+        {"flask", "django", "fastapi", "aiohttp", "tornado", "express", "koa", "react", "vue"}
+        | {"@angular/core", "next", "svelte", "actix-web", "axum", "actix_web"},
+        4,
+    ),
+    "gui": (
+        {"tkinter", "pyqt5", "pyqt6", "pyside2", "pyside6", "wx", "wxpython", "kivy", "electron"}
+        | {"customtkinter", "pygame"},
+        4,
+    ),
+    "data_science": (
+        {
+            "numpy",
+            "pandas",
+            "scipy",
+            "matplotlib",
+            "tensorflow",
+            "torch",
+            "scikit-learn",
+            "sklearn",
+        },
+        2,
+    ),
+    "cli": ({"argparse", "click", "typer", "commander", "yargs", "clap"}, 1),
 }
 
-# Tipos de salida según lenguaje y contexto
-OUTPUT_TYPES = {
-    "python": {"library": "whl", "application": "exe", "extension": "pyd"},
-    "rust": {"library": "rlib", "application": "exe", "cdylib": "so"},
-    "go": {"library": "go-bin", "application": "exe"},
-    "c": {"library": "a", "application": "exe", "shared": "so", "dinamico": "dll"},
-    "c++": {"library": "a", "application": "exe", "shared": "so", "dinamico": "dll"},
-    "java": {"library": "jar", "application": "jar"},
-    "csharp": {"library": "dll", "application": "exe"},
-    "javascript": {"application": "nodebin", "library": "nodepkg"},
-    "typescript": {"application": "nodebin", "library": "nodepkg"},
-    "ruby": {"library": "gem", "application": "exe"},
-    "php": {"application": "phar", "library": "phppkg"},
-}
-
-# Palabras clave para detectar intención (expandido)
-INTENT_KEYWORDS = {
-    "library": [
-        "lib",
-        "library",
-        "module",
-        "package",
-        "api",
-        "sdk",
-        "export",
-        "public",
-        "utils",
-        "helpers",
-        "util",
-        "base",
-    ],
-    "application": [
-        "app",
-        "application",
-        "cli",
-        "command",
-        "tool",
-        "main",
-        "start",
-        "run",
-        "server",
-        "service",
-    ],
-    "extension": [
-        "extension",
-        "bindings",
-        "wrapper",
-        "native",
-        "c_extension",
-        "ffi",
-        "pyd",
-        "dll",
-        "so",
-        "abi",
-        "pybind",
-    ],
-    "web": [
-        "web",
-        "http",
-        "rest",
-        "api",
-        "server",
-        "frontend",
-        "backend",
-        "middleware",
-        "router",
-        "controller",
-    ],
-    "cli": ["cli", "command", "option", "argument", "parse", "argparse", "click", "commander"],
-    "gui": [
-        "gui",
-        "window",
-        "button",
-        "dialog",
-        "widget",
-        "qt",
-        "tkinter",
-        "wxpython",
-        "curses",
-        "pygame",
-    ],
-    "data_science": [
-        "pandas",
-        "numpy",
-        "scipy",
-        "matplotlib",
-        "jupyter",
-        "dataframe",
-        "analysis",
-        "model",
-        "train",
-        "predict",
-        "tensorflow",
-        "torch",
-    ],
-    "testing": ["test", "spec", "assert", "mock", "fixture", "pytest", "unittest"],
-    "binary": [
-        "binary",
-        "executable",
-        "compile",
-        "build",
-        "link",
-        "obj",
-        "lib",
-        "dll",
-        "so",
-        "pyd",
-    ],
-    "script": ["script", "automation", "batch", "cron", "schedule"],
-}
+CODE_LANGUAGE_NAMES = set(CODE_LANGUAGES.values())
 
 # Mapeo de arquitecturas de build
 BUILD_ARCHITECTURES = {
@@ -419,8 +316,8 @@ class ProjectAnalyzer:
             self.ai_client = AIClient(provider=provider, api_key=api_key, model=model)
 
         # Estructura de análisis
-        self.file_entries = []
-        self.summary = {
+        self.file_entries: List[Dict[str, Any]] = []
+        self.summary: Dict[str, Any] = {
             "project_dir": str(self.project_dir),
             "languages": Counter(),
             "files": [],
@@ -445,35 +342,7 @@ class ProjectAnalyzer:
             "main_language": "unknown",
         }
 
-        # Ignorar directorios
-        self.ignore_dirs = {
-            ".git",
-            "__pycache__",
-            "node_modules",
-            "target",
-            "dist",
-            "build",
-            "venv",
-            ".env",
-            ".venv",
-            "env",
-            "lib",
-            "lib64",
-            "bin",
-            "sbin",
-            "include",
-            "share",
-            ".idea",
-            ".vscode",
-            ".pytest_cache",
-            ".mypy_cache",
-            ".ruff_cache",
-            ".tox",
-            ".eggs",
-            "*.egg-info",
-            ".coverage",
-            "htmlcov",
-        }
+        self.plan = None
 
         self.ignore_files = {".DS_Store", "Thumbs.db"}
 
@@ -496,23 +365,15 @@ class ProjectAnalyzer:
         # 2. Analizar contenido de archivos fuente
         self._analyze_sources()
 
-        # 3. Detectar dependencias
+        # 3. Componentes, orden de compilación y dependencias reales
+        self._detect_build_needs()
         self._detect_dependencies()
 
-        # 4. Detectar archivos principales
+        # 4. Archivos principales, tipo de proyecto y sugerencias
         self._detect_main_files()
-
-        # 5. Clasificar tipo de proyecto
         self._classify_project_type()
-
-        # 6. Detectar arquitectura de build
         self._detect_build_architecture()
-
-        # 7. Generar sugerencias
         self._generate_suggestions()
-
-        # 8. Detectar necesidades de build (plan)
-        self._detect_build_needs()
 
         # 8. Usar IA si está disponible
         if self.use_ai and self.ai_client and self.ai_client.is_available():
@@ -536,537 +397,88 @@ class ProjectAnalyzer:
     # project_analyzer.py - Añadir al final de analyze()
 
     def _update_compilador(self):
-        """Actualiza el archivo .compilador con los datos del análisis."""
-        if not hasattr(self, "compilador"):
+        """Guarda el análisis en .compilador sin pisar lo que el usuario haya cambiado."""
+        if not hasattr(self, "compilador") or self.plan is None:
             return
-
-        # Actualizar con los datos del análisis
-        self.compilador.set("languages", list(self.summary["languages"].keys()))
-        self.compilador.set("dependencies", list(self.summary["dependencies"]))
-        self.compilador.set("project.type", self.summary["project_type"])
-        self.compilador.set("main_files", self.summary.get("main_files", []))
-        self.compilador.set("evidence", self.summary.get("evidence", []))
-        self.compilador.set("score_breakdown", self.summary.get("score_breakdown", {}))
-        self.compilador.set(
-            "suggested_config_files", self.summary.get("suggested_config_files", [])
-        )
-        self.compilador.set(
-            "suggested_build_architecture", self.summary.get("suggested_build_architecture", "")
-        )
-
-        # Si hay build_plan, actualizar los steps de los targets
-        build_plan = self.summary.get("build_plan", [])
-        if build_plan:
-            targets = self.compilador.get("targets", [])
-            if not targets:
-                targets = [
-                    {"name": "default", "description": "Compilación por defecto", "steps": []}
-                ]
-
-            # Actualizar los steps del target por defecto
-            default_target = self.compilador.get("build.default_target", "default")
-            for target in targets:
-                if target.get("name") == default_target:
-                    target["steps"] = [
-                        {
-                            "language": step.get("language"),
-                            "command": step.get("build_command", "auto"),
-                            "depends_on": step.get("requires", []),
-                        }
-                        for step in build_plan
-                    ]
-                    break
-
-            self.compilador.set("targets", targets)
-
-        # Guardar herramientas detectadas
-        self._save_tools_to_compilador()
-
+        generated = self.compilador.get("generated", {})
+        current = self.compilador.get("project.type", "")
+        # "application" es el valor de fábrica: no cuenta como elección del usuario
+        if current in ("", "application", "unknown", generated.get("project.type")):
+            self.compilador.set("project.type", self.summary["project_type"])
+            self.compilador.set(
+                "generated", {**generated, "project.type": self.summary["project_type"]}
+            )
         self.compilador.save()
-
-    def _save_tools_to_compilador(self):
-        """Guarda las herramientas detectadas en el .compilador."""
-        from ..detector.compiler_detector import CompilerDetector
-
-        tools = CompilerDetector.get_all_tools()
-        tools_info = {
-            tool.get("name"): {
-                "command": tool.get("command"),
-                "version": tool.get("version"),
-                "type": tool.get("type"),
-                "extensions": tool.get("extensions", []),
-            }
-            for tool in tools
-        }
-        self.compilador.set("tools", tools_info)
 
     # ──────────────────────────────────────────────────────────────
     # 3. ESCANEO DE ARCHIVOS (VERSIÓN CORREGIDA)
     # ──────────────────────────────────────────────────────────────
 
     def _scan_files(self, archivo=None):
-        """Escanea recursivamente todos los archivos del directorio."""
-        if not archivo:
-            for root, dirs, files in os.walk(self.project_dir):
-                # Filtrar directorios ignorados
-                dirs[:] = [d for d in dirs if d not in self.ignore_dirs]
+        """Registra los archivos del proyecto, o solo `archivo` si se indica."""
+        if archivo:
+            path = Path(archivo)
+            if not path.is_absolute():
+                path = self.project_dir / path
+            self._add_file(str(path.resolve()))
+            return
+        ignore = self.compilador.get_ignore_patterns() if hasattr(self, "compilador") else []
+        for rel_dir, names in walk_project(str(self.project_dir), ignore):
+            self.summary["directories"].append("" if rel_dir == "." else rel_dir)
+            for name in names:
+                if name not in self.ignore_files:
+                    self._add_file(os.path.join(self.project_dir, rel_dir, name))
 
-                rel_root = os.path.relpath(root, self.project_dir)
-                self.summary["directories"].append(rel_root if rel_root != "." else "")
-
-                for file in files:
-                    # Ignorar archivos por patrón
-                    if any(fnmatch.fnmatch(file, pattern) for pattern in self.ignore_files):
-                        continue
-
-                    file_path = os.path.join(root, file)
-                    rel_path = os.path.join(rel_root, file) if rel_root != "." else file
-                    ext = os.path.splitext(file)[1].lower()
-
-                    try:
-                        size = os.path.getsize(file_path)
-                    except OSError:
-                        size = 0
-
-                    entry = {
-                        "path": file_path,
-                        "rel_path": rel_path,
-                        "name": file,
-                        "ext": ext,
-                        "size": size,
-                        "is_binary": False,
-                        "is_source": False,
-                        "is_config": False,
-                        "language": None,
-                        "content": "",
-                        "hash": None,
-                        "shebang": None,
-                    }
-
-                    # ── DETERMINAR SI ES BINARIO ──
-                    # Primero, extensiones claramente binarias
-                    binary_exts = {
-                        ".exe",
-                        ".dll",
-                        ".so",
-                        ".pyd",
-                        ".pyc",
-                        ".pyo",
-                        ".o",
-                        ".obj",
-                        ".a",
-                        ".lib",
-                        ".class",
-                        ".jar",
-                        ".war",
-                        ".ear",
-                        ".zip",
-                        ".gz",
-                        ".rar",
-                        ".7z",
-                        ".tar",
-                        ".bz2",
-                        ".png",
-                        ".jpg",
-                        ".jpeg",
-                        ".gif",
-                        ".bmp",
-                        ".ico",
-                        ".webp",
-                        ".svg",
-                        ".mp3",
-                        ".mp4",
-                        ".avi",
-                        ".mkv",
-                        ".wav",
-                        ".flac",
-                        ".pdf",
-                        ".doc",
-                        ".docx",
-                        ".xls",
-                        ".xlsx",
-                        ".ppt",
-                        ".pptx",
-                        ".iso",
-                        ".img",
-                        ".bin",
-                    }
-
-                    if ext in binary_exts:
-                        entry["is_binary"] = True
-                        self.summary["binary_files"].append(entry)
-                    else:
-                        # Extensiones de texto conocidas
-                        text_exts = {
-                            ".py",
-                            ".pyw",
-                            ".c",
-                            ".cpp",
-                            ".cc",
-                            ".cxx",
-                            ".h",
-                            ".hpp",
-                            ".hxx",
-                            ".rs",
-                            ".go",
-                            ".java",
-                            ".js",
-                            ".mjs",
-                            ".cjs",
-                            ".ts",
-                            ".tsx",
-                            ".jsx",
-                            ".php",
-                            ".rb",
-                            ".lua",
-                            ".r",
-                            ".m",
-                            ".mm",
-                            ".sh",
-                            ".bash",
-                            ".zsh",
-                            ".ps1",
-                            ".bat",
-                            ".cmd",
-                            ".sql",
-                            ".html",
-                            ".htm",
-                            ".css",
-                            ".scss",
-                            ".sass",
-                            ".less",
-                            ".vue",
-                            ".svelte",
-                            ".xml",
-                            ".json",
-                            ".yaml",
-                            ".yml",
-                            ".toml",
-                            ".ini",
-                            ".cfg",
-                            ".conf",
-                            ".txt",
-                            ".md",
-                            ".rst",
-                            ".cmake",
-                            ".makefile",
-                            ".mk",
-                            ".dockerfile",
-                            ".gitignore",
-                            ".env",
-                            ".flake8",
-                            ".pylintrc",
-                            ".editorconfig",
-                        }
-
-                        if ext in text_exts or ext == "" or file.startswith("."):
-                            # Es texto, leer contenido
-                            entry["is_binary"] = False
-                            if size < self.max_file_size:
-                                try:
-                                    with open(
-                                        file_path, "r", encoding="utf-8", errors="ignore"
-                                    ) as f:
-                                        content = f.read()
-                                        entry["content"] = content
-                                        entry["hash"] = hashlib.md5(content.encode()).hexdigest()
-                                        # Detectar shebang
-                                        if content.startswith("#!"):
-                                            shebang_line = (
-                                                content.splitlines()[0] if content else ""
-                                            )
-                                            entry["shebang"] = shebang_line
-                                except UnicodeDecodeError:
-                                    # Intentar con latin-1
-                                    try:
-                                        with open(file_path, "r", encoding="latin-1") as f:
-                                            content = f.read()
-                                            entry["content"] = content
-                                            entry["hash"] = hashlib.md5(
-                                                content.encode()
-                                            ).hexdigest()
-                                    except Exception:
-                                        entry["is_binary"] = True
-                                except Exception:
-                                    entry["is_binary"] = True
-                        else:
-                            # Por defecto, considerar binario
-                            entry["is_binary"] = True
-                            self.summary["binary_files"].append(entry)
-
-                        # ── DETERMINAR SI ES FUENTE ──
-                        # Solo si no es binario y tiene extensión de fuente
-                        if not entry["is_binary"] and ext in EXTENSION_MAP:
-                            entry["is_source"] = True
-                            entry["language"] = EXTENSION_MAP[ext]
-                            self.summary["source_files"].append(entry)
-                            self.summary["languages"][entry["language"]] += 1
-
-                        # ── DETERMINAR SI ES CONFIGURACIÓN ──
-                        if not entry["is_binary"]:
-                            for lang, configs in CONFIG_FILES.items():
-                                for pattern in configs:
-                                    if fnmatch.fnmatch(file, pattern) or file == pattern:
-                                        entry["is_config"] = True
-                                        self.summary["config_files"].append(entry)
-                                        break
-
-                    self.summary["files"].append(entry)
-                    self.summary["total_files"] += 1
-                    self.summary["total_size"] += size
-        else:
-
-            if any(fnmatch.fnmatch(archivo, pattern) for pattern in self.ignore_files):
-                return
-
-            rel_root = os.path.relpath(archivo)
-            file_path = os.path.join(archivo)
-            rel_path = os.path.join(rel_root, archivo) if rel_root != "." else archivo
-            ext = os.path.splitext(archivo)[1].lower()
-
-            try:
-                size = os.path.getsize(file_path)
-            except OSError:
-                size = 0
-
-            entry = {
-                "path": file_path,
-                "rel_path": rel_path,
-                "name": archivo,
-                "ext": ext,
-                "size": size,
-                "is_binary": False,
-                "is_source": False,
-                "is_config": False,
-                "language": None,
-                "content": "",
-                "hash": None,
-                "shebang": None,
-            }
-
-            # ── DETERMINAR SI ES BINARIO ──
-            # Primero, extensiones claramente binarias
-            binary_exts = {
-                ".exe",
-                ".dll",
-                ".so",
-                ".pyd",
-                ".pyc",
-                ".pyo",
-                ".o",
-                ".obj",
-                ".a",
-                ".lib",
-                ".class",
-                ".jar",
-                ".war",
-                ".ear",
-                ".zip",
-                ".gz",
-                ".rar",
-                ".7z",
-                ".tar",
-                ".bz2",
-                ".png",
-                ".jpg",
-                ".jpeg",
-                ".gif",
-                ".bmp",
-                ".ico",
-                ".webp",
-                ".svg",
-                ".mp3",
-                ".mp4",
-                ".avi",
-                ".mkv",
-                ".wav",
-                ".flac",
-                ".pdf",
-                ".doc",
-                ".docx",
-                ".xls",
-                ".xlsx",
-                ".ppt",
-                ".pptx",
-                ".iso",
-                ".img",
-                ".bin",
-            }
-
-            if ext in binary_exts:
-                entry["is_binary"] = True
-                self.summary["binary_files"].append(entry)
-            else:
-                # Extensiones de texto conocidas
-                text_exts = {
-                    ".py",
-                    ".pyw",
-                    ".c",
-                    ".cpp",
-                    ".cc",
-                    ".cxx",
-                    ".h",
-                    ".hpp",
-                    ".hxx",
-                    ".rs",
-                    ".go",
-                    ".java",
-                    ".js",
-                    ".mjs",
-                    ".cjs",
-                    ".ts",
-                    ".tsx",
-                    ".jsx",
-                    ".php",
-                    ".rb",
-                    ".lua",
-                    ".r",
-                    ".m",
-                    ".mm",
-                    ".sh",
-                    ".bash",
-                    ".zsh",
-                    ".ps1",
-                    ".bat",
-                    ".cmd",
-                    ".sql",
-                    ".html",
-                    ".htm",
-                    ".css",
-                    ".scss",
-                    ".sass",
-                    ".less",
-                    ".vue",
-                    ".svelte",
-                    ".xml",
-                    ".json",
-                    ".yaml",
-                    ".yml",
-                    ".toml",
-                    ".ini",
-                    ".cfg",
-                    ".conf",
-                    ".txt",
-                    ".md",
-                    ".rst",
-                    ".cmake",
-                    ".makefile",
-                    ".mk",
-                    ".dockerfile",
-                    ".gitignore",
-                    ".env",
-                    ".flake8",
-                    ".pylintrc",
-                    ".editorconfig",
-                }
-
-                if ext in text_exts or ext == "" or archivo.startswith("."):
-                    # Es texto, leer contenido
-                    entry["is_binary"] = False
-                    if size < self.max_file_size:
-                        try:
-                            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                                content = f.read()
-                                entry["content"] = content
-                                entry["hash"] = hashlib.md5(content.encode()).hexdigest()
-                                # Detectar shebang
-                                if content.startswith("#!"):
-                                    shebang_line = content.splitlines()[0] if content else ""
-                                    entry["shebang"] = shebang_line
-                        except UnicodeDecodeError:
-                            # Intentar con latin-1
-                            try:
-                                with open(file_path, "r", encoding="latin-1") as f:
-                                    content = f.read()
-                                    entry["content"] = content
-                                    entry["hash"] = hashlib.md5(content.encode()).hexdigest()
-                            except Exception:
-                                entry["is_binary"] = True
-                        except Exception:
-                            entry["is_binary"] = True
-                else:
-                    # Por defecto, considerar binario
-                    entry["is_binary"] = True
-                    self.summary["binary_files"].append(entry)
-
-                # ── DETERMINAR SI ES FUENTE ──
-                # Solo si no es binario y tiene extensión de fuente
-                if not entry["is_binary"] and ext in EXTENSION_MAP:
-                    entry["is_source"] = True
-                    entry["language"] = EXTENSION_MAP[ext]
-                    self.summary["source_files"].append(entry)
-                    self.summary["languages"][entry["language"]] += 1
-
-                # ── DETERMINAR SI ES CONFIGURACIÓN ──
-                if not entry["is_binary"]:
-                    for lang, configs in CONFIG_FILES.items():
-                        for pattern in configs:
-                            if fnmatch.fnmatch(file, pattern) or file == pattern:
-                                entry["is_config"] = True
-                                self.summary["config_files"].append(entry)
-                                break
-
-            self.summary["files"].append(entry)
-            self.summary["total_files"] += 1
-            self.summary["total_size"] += size
-
-    def _is_binary_file(self, file_path: str) -> bool:
-        """Detecta si un archivo es binario."""
-        # Extensiones conocidas de binarios
-        binary_exts = {
-            ".exe",
-            ".dll",
-            ".so",
-            ".pyd",
-            ".pyc",
-            ".pyo",
-            ".o",
-            ".obj",
-            ".a",
-            ".lib",
-            ".class",
-            ".jar",
-            ".war",
-            ".ear",
-            ".zip",
-            ".gz",
-            ".rar",
-            ".7z",
-            ".png",
-            ".jpg",
-            ".jpeg",
-            ".gif",
-            ".bmp",
-            ".ico",
-            ".webp",
-            ".mp3",
-            ".mp4",
-            ".avi",
-            ".mkv",
-            ".pdf",
-            ".doc",
-            ".docx",
-            ".xls",
-            ".xlsx",
-            ".ppt",
-            ".pptx",
+    def _add_file(self, file_path: str):
+        """Clasifica un archivo (binario, código, configuración) y guarda su contenido."""
+        file_path = os.path.normpath(file_path)
+        name = os.path.basename(file_path)
+        ext = os.path.splitext(name)[1].lower()
+        try:
+            size = os.path.getsize(file_path)
+        except OSError:
+            return
+        entry = {
+            "path": file_path,
+            "rel_path": os.path.relpath(file_path, self.project_dir),
+            "name": name,
+            "ext": ext,
+            "size": size,
+            "is_binary": False,
+            "is_source": False,
+            "is_config": False,
+            "language": None,
+            "content": "",
+            "hash": None,
+            "shebang": None,
         }
-        if os.path.splitext(file_path)[1].lower() in binary_exts:
-            return True
-
-        # Leer primeros 1024 bytes
         try:
             with open(file_path, "rb") as f:
-                chunk = f.read(1024)
-                if b"\0" in chunk:
-                    return True
-                # Si no es ASCII imprimible, es binario
-                printable = all(
-                    c < 128 and (c == 9 or c == 10 or c == 13 or 32 <= c <= 126) for c in chunk
-                )
-                return not printable
-        except Exception:
-            return True
+                raw = f.read(self.max_file_size)
+        except OSError:
+            raw = b""
+        if b"\0" in raw[:8192]:
+            entry["is_binary"] = True
+            self.summary["binary_files"].append(entry)
+        else:
+            if size < self.max_file_size:
+                content = raw.decode("utf-8", errors="replace")
+                entry["content"] = content
+                entry["hash"] = hashlib.md5(raw).hexdigest()
+                if content.startswith("#!"):
+                    entry["shebang"] = content.splitlines()[0]
+            if ext in EXTENSION_MAP:
+                entry["is_source"] = True
+                entry["language"] = EXTENSION_MAP[ext]
+                self.summary["source_files"].append(entry)
+                self.summary["languages"][entry["language"]] += 1
+            patterns = {pattern for configs in CONFIG_FILES.values() for pattern in configs}
+            if any(fnmatch.fnmatch(name, pattern) for pattern in patterns):
+                entry["is_config"] = True
+                self.summary["config_files"].append(entry)
+        self.summary["files"].append(entry)
+        self.summary["total_files"] += 1
+        self.summary["total_size"] += size
 
     # ──────────────────────────────────────────────────────────
     # 4. ANÁLISIS DE CONTENIDO
@@ -1107,7 +519,7 @@ class ProjectAnalyzer:
             analyzers[lang](entry)
 
         # Detectar si es archivo principal
-        if "main" in entry["name"].lower() or self._has_main_entry(content, lang):
+        if self._has_main_entry(content, lang) or os.path.splitext(entry["name"])[0] == "main":
             if entry["path"] not in self.summary["main_files"]:
                 self.summary["main_files"].append(entry["path"])
 
@@ -1221,18 +633,6 @@ class ProjectAnalyzer:
             self.summary["imports"]["c++"].add("pybind11")
             self.summary["evidence"].append(f"Archivo {entry['rel_path']} usa pybind11")
 
-        # Detectar función main
-        if "main(" in content and ("int main" in content or "void main" in content):
-            self.summary["main_files"].append(entry["path"])
-            self.summary["evidence"].append(f"Archivo {entry['rel_path']} contiene función main")
-
-        # Detectar si es una biblioteca (header-only o con clases)
-        if "class" in content or "struct" in content:
-            if "pybind11" not in content:
-                self.summary["evidence"].append(
-                    f"Archivo {entry['rel_path']} contiene definiciones de clase/struct"
-                )
-
     def _analyze_php_content(self, entry: Dict):
         """Analiza contenido de PHP."""
         content = entry["content"]
@@ -1293,11 +693,12 @@ class ProjectAnalyzer:
     # ──────────────────────────────────────────────────────────
 
     def _detect_dependencies(self):
-        """Consolida todas las dependencias detectadas."""
-        for lang, deps in self.summary["imports"].items():
-            for dep in deps:
-                if dep:  # Evitar vacíos
-                    self.summary["dependencies"].add(dep)
+        """Librerías externas: las que usa el código y las que declaran los manifiestos."""
+        if getattr(self, "plan", None):
+            for names in self.plan.dependencies.values():
+                self.summary["dependencies"].update(names)
+        if any("pybind11" in names for names in self.summary["imports"].values()):
+            self.summary["dependencies"].add("pybind11")
 
         # Leer dependencias desde archivos de configuración
         for entry in self.summary["config_files"]:
@@ -1380,185 +781,83 @@ class ProjectAnalyzer:
     # ──────────────────────────────────────────────────────────
 
     def _detect_main_files(self):
-        """Detecta y consolida los archivos principales."""
-        # Buscar archivos con función main en todos los lenguajes
-        for entry in self.summary["source_files"]:
-            if entry.get("language") in ("c", "c++", "rust", "go", "java"):
-                if "main" in entry["content"].lower() if entry["content"] else False:
-                    if entry["path"] not in self.summary["main_files"]:
-                        self.summary["main_files"].append(entry["path"])
-
-        # Si no hay main_files, usar el primer archivo fuente que no sea binario
-        if not self.summary["main_files"] and self.summary["source_files"]:
-            # Priorizar archivos con nombres comunes
-            priority_names = ["main", "app", "program", "index", "run"]
-            for entry in self.summary["source_files"]:
-                name_lower = entry["name"].lower()
-                for p in priority_names:
-                    if p in name_lower:
-                        self.summary["main_files"].append(entry["path"])
-                        break
-                if self.summary["main_files"]:
-                    break
-
-            # Si aún no hay, usar el primer archivo
-            if not self.summary["main_files"]:
-                self.summary["main_files"] = [self.summary["source_files"][0]["path"]]
+        """Consolida los archivos principales, empezando por los que arrancan algo que se construye."""
+        paths = list(dict.fromkeys(self.summary["main_files"]))
+        if not paths and self.summary["source_files"]:
+            names = ("main", "app", "program", "index", "run")
+            sources = self.summary["source_files"]
+            best = next(
+                (e for e in sources if any(n in e["name"].lower() for n in names)), sources[0]
+            )
+            paths = [best["path"]]
+        starts = set()
+        if getattr(self, "plan", None):
+            for component in self.plan.components:
+                if component.kind in ("executable", "python_module", "python_app"):
+                    starts.update(
+                        os.path.join(self.plan.root, *s.split("/")) for s in component.sources
+                    )
+        self.summary["main_files"] = sorted(paths, key=lambda path: path not in starts)
 
     # ──────────────────────────────────────────────────────────
     # 7. CLASIFICACIÓN DEL PROYECTO
     # ──────────────────────────────────────────────────────────
 
     def _classify_project_type(self):
-        """Clasifica el tipo de proyecto basado en todos los datos recopilados."""
-        scores = defaultdict(int)
-
-        # 1. Basado en lenguaje principal
+        """Deduce el tipo de proyecto por lo que se construye y las librerías que usa."""
+        scores = defaultdict(float)
         if self.summary["languages"]:
-            main_lang = self.summary["languages"].most_common(1)[0][0]
-            self.summary["main_language"] = main_lang
-
-            # Python
-            if main_lang == "python":
-                # Detectar extensión C++ (pybind11)
-                has_cpp = any(
-                    e["language"] in ("c", "cpp", "c++") for e in self.summary["source_files"]
-                )
-                if has_cpp and "pybind11" in self.summary["dependencies"]:
-                    scores["extension"] += 4
-                    scores["binary"] += 3
-                elif has_cpp:
-                    scores["extension"] += 2
-
-                # Detectar librería
-                config_names = [e["name"] for e in self.summary["config_files"]]
-                if "setup.py" in config_names or "pyproject.toml" in config_names:
-                    scores["library"] += 3
-
-                # Detectar aplicación CLI
-                if any(
-                    dep in self.summary["dependencies"] for dep in ["click", "argparse", "typer"]
-                ):
-                    scores["cli"] += 2
-
-                # Detectar web
-                if any(
-                    dep in self.summary["dependencies"]
-                    for dep in ["flask", "django", "fastapi", "aiohttp"]
-                ):
-                    scores["web"] += 2
-
-                # Detectar GUI
-                if any(
-                    dep in self.summary["dependencies"]
-                    for dep in ["tkinter", "PyQt5", "wxPython", "PySide"]
-                ):
-                    scores["gui"] += 2
-
-                # Detectar data science
-                if any(
-                    dep in self.summary["dependencies"]
-                    for dep in ["numpy", "pandas", "scipy", "matplotlib"]
-                ):
-                    scores["data_science"] += 2
-                if (
-                    "tensorflow" in self.summary["dependencies"]
-                    or "torch" in self.summary["dependencies"]
-                ):
-                    scores["data_science"] += 2
-
-            # Rust
-            elif main_lang == "rust":
-                if any("main.rs" in f["rel_path"] for f in self.summary["source_files"]):
-                    scores["application"] += 3
-                else:
-                    scores["library"] += 2
-                # Detectar librería cdylib (para Python)
-                if any(
-                    "cdylib" in f["content"]
-                    for f in self.summary["config_files"]
-                    if f["name"] == "Cargo.toml"
-                ):
-                    scores["extension"] += 2
-
-            # Go
-            elif main_lang == "go":
-                if any("main.go" in f["rel_path"] for f in self.summary["source_files"]):
-                    scores["application"] += 3
-                else:
-                    scores["library"] += 2
-
-            # C/C++
-            elif main_lang in ("c", "cpp", "c++"):
-                # Detectar extensión Python
-                if "pybind11" in self.summary["dependencies"]:
-                    scores["extension"] += 4
-                    scores["binary"] += 3
-
-                # Detectar shared library
-                if any(
-                    "SHARED" in f.get("content", "")
-                    for f in self.summary["config_files"]
-                    if f["name"] == "CMakeLists.txt"
-                ):
-                    scores["shared_library"] += 2
-
-                # Detectar aplicación
-                if any("main" in f["name"].lower() for f in self.summary["source_files"]):
-                    scores["application"] += 2
-
-            # Java
-            elif main_lang == "java":
-                if any("Main" in f["name"] for f in self.summary["source_files"]):
-                    scores["application"] += 2
-                else:
-                    scores["library"] += 2
-
-            # JavaScript/TypeScript
-            elif main_lang in ("javascript", "typescript"):
-                if "package.json" in [e["name"] for e in self.summary["config_files"]]:
-                    # Detectar si es web
-                    if any(
-                        dep in self.summary["dependencies"]
-                        for dep in ["react", "vue", "angular", "express"]
-                    ):
-                        scores["web"] += 2
-                    if any(
-                        dep in self.summary["dependencies"]
-                        for dep in ["commander", "yargs", "chalk"]
-                    ):
-                        scores["cli"] += 2
-
-        # 2. Basado en evidencia textual
-        for evidence in self.summary["evidence"]:
-            evidence_lower = evidence.lower()
-            for intent, keywords in INTENT_KEYWORDS.items():
-                for kw in keywords:
-                    if kw in evidence_lower:
-                        scores[intent] += 0.5
-
-        # 3. Basado en dependencias
-        for dep in self.summary["dependencies"]:
-            dep_lower = dep.lower()
-            for intent, keywords in INTENT_KEYWORDS.items():
-                for kw in keywords:
-                    if kw in dep_lower:
-                        scores[intent] += 0.3
-
-        # 4. Seleccionar el tipo principal
-        if scores:
-            max_score = max(scores.values())
-            best_types = [k for k, v in scores.items() if v == max_score]
-            primary_type = best_types[0] if best_types else "unknown"
-            confidence = max_score / max(sum(scores.values()), 1)
-            self.summary["project_type"] = primary_type
-            self.summary["intent_confidence"] = confidence
-            self.summary["score_breakdown"] = dict(
-                sorted(scores.items(), key=lambda x: x[1], reverse=True)[:5]
+            code = Counter(
+                {k: v for k, v in self.summary["languages"].items() if k in CODE_LANGUAGE_NAMES}
             )
-        else:
+            # Las cabeceras .h cuentan como C aunque el proyecto sea C++
+            if code["c++"] and not any(e["ext"] == ".c" for e in self.summary["source_files"]):
+                code["c++"] += code.pop("c", 0)
+            languages = code or self.summary["languages"]
+            self.summary["main_language"] = languages.most_common(1)[0][0]
+
+        by_kind = {
+            "executable": "application",
+            "python_app": "application",
+            "static_library": "library",
+            "shared_library": "library",
+            "python_module": "extension",
+            "python_library": "library",
+        }
+        weights = {"python_module": 5, "python_library": 1.5}
+        components = self.plan.components if getattr(self, "plan", None) else []
+        for component in components:
+            if component.optional:
+                continue
+            if component.kind in by_kind:
+                scores[by_kind[component.kind]] += weights.get(component.kind, 3)
+                continue
+            files = [f for f in self.plan.component_files(component) if not is_secondary(f.rel)]
+            text = "\n".join(f.text for f in files if f.language == component.language)
+            manifests = "\n".join(f.text for f in files if not f.language or f.name == "setup.py")
+            if re.search(r"ext_modules|Extension\s*\(|cdylib|pybind11_add_module", manifests):
+                scores["extension"] += 5
+            if self._has_main_entry(text, component.language) or "[project.scripts]" in manifests:
+                scores["application"] += 3
+            else:
+                scores["library"] += 3
+
+        used = {d.lower() for d in self.summary["dependencies"]}
+        used |= {d.lower() for names in self.summary["imports"].values() for d in names}
+        for kind, (names, weight) in TYPE_LIBRARIES.items():
+            found = used & names
+            if found:
+                scores[kind] += weight
+                self.summary["evidence"].append(f"Usa {', '.join(sorted(found))} ({kind})")
+
+        if not scores:
             self.summary["project_type"] = "unknown"
             self.summary["intent_confidence"] = 0.3
+            return
+        ranking = sorted(scores.items(), key=lambda item: -item[1])
+        self.summary["project_type"] = ranking[0][0]
+        self.summary["intent_confidence"] = ranking[0][1] / sum(scores.values())
+        self.summary["score_breakdown"] = dict(ranking[:5])
 
     # ──────────────────────────────────────────────────────────
     # 8. DETECCIÓN DE ARQUITECTURA DE BUILD
@@ -1616,53 +915,20 @@ class ProjectAnalyzer:
     # ──────────────────────────────────────────────────────────
 
     def _generate_suggestions(self):
-        """Genera sugerencias de archivos de configuración y acciones."""
-        suggested_configs = []
-        actions = []
-        project_type = self.summary["project_type"]
-        main_lang = self.summary.get("main_language", "unknown")
-        config_names = [e["name"] for e in self.summary["config_files"]]
+        """Archivos de configuración que faltan de verdad y qué hacer a continuación."""
+        if getattr(self, "plan", None) is None:
+            return
+        from ..builder.configgen import generate
 
-        # Sugerir archivos según lenguaje y tipo
-        lang_configs = {
-            "python": ["requirements.txt", ".gitignore"],
-            "rust": ["Cargo.toml", ".gitignore"],
-            "go": ["go.mod", ".gitignore"],
-            "c": ["Makefile", "CMakeLists.txt", ".gitignore"],
-            "c++": ["Makefile", "CMakeLists.txt", ".gitignore"],
-            "java": ["pom.xml", ".gitignore"],
-            "javascript": ["package.json", ".gitignore"],
-            "typescript": ["package.json", "tsconfig.json", ".gitignore"],
-            "php": ["composer.json", ".gitignore"],
-            "ruby": ["Gemfile", ".gitignore"],
-            "elixir": ["mix.exs", ".gitignore"],
-            "csharp": ["*.csproj", ".gitignore"],
-            "swift": ["Package.swift", ".gitignore"],
-            "kotlin": ["build.gradle.kts", ".gitignore"],
-        }
-
-        for cfg in lang_configs.get(main_lang, []):
-            if not any(fnmatch.fnmatch(name, cfg) for name in config_names):
-                suggested_configs.append(cfg)
-
-        # Sugerir acciones según tipo
-        if project_type == "extension":
-            actions.append("Generar archivos de configuración para extensión nativa")
-            actions.append("Compilar extensión: python setup.py build_ext --inplace")
-        elif project_type == "library":
-            actions.append("Construir paquete: python -m build (u otro según lenguaje)")
-            actions.append("Publicar en repositorio de paquetes")
-        elif project_type == "application":
-            actions.append("Compilar y ejecutar la aplicación")
-            actions.append("Crear ejecutable distribuible")
-        elif project_type == "web":
-            actions.append("Instalar dependencias: npm install / pip install -r requirements.txt")
-            actions.append("Iniciar servidor de desarrollo")
-        elif project_type == "cli":
-            actions.append("Instalar como comando global")
-            actions.append("Probar el comando localmente")
-
-        self.summary["suggested_config_files"] = suggested_configs
+        files = list(generate(self.plan))
+        actions = [f"Resolver: {w}" for w in self.plan.warnings]
+        if files:
+            actions.append(f"Generar los archivos que faltan: {', '.join(files)}")
+        if self.summary["build_order"]:
+            actions.append(
+                f"Compilar, en este orden: {' → '.join(self.summary['build_order'][:12])}"
+            )
+        self.summary["suggested_config_files"] = files
         self.summary["suggested_actions"] = actions
 
     def _prepare_summary_for_ai(
@@ -1991,7 +1257,7 @@ SOLO EL JSON, sin explicaciones ni texto adicional.
         """
         import re
 
-        result = {}
+        result: Dict[str, Any] = {}
 
         # Buscar patrones comunes
         patterns = {
@@ -2056,6 +1322,17 @@ SOLO EL JSON, sin explicaciones ni texto adicional.
         else:
             lines.append("  (Ninguna detectada)")
 
+        if result.get("components"):
+            lines += ["", "🧱 Qué se construye, en orden:"]
+            for number, c in enumerate(result["components"], 1):
+                detail = f"{len(c['sources'])} fuentes" if c.get("sources") else c["language"]
+                after = f", después de {', '.join(c['depends_on'])}" if c.get("depends_on") else ""
+                extra = " (accesorio)" if c.get("optional") else ""
+                lines.append(f"  {number}. {c['name']} [{c['kind']}] {detail}{after}{extra}")
+        if result.get("build_warnings"):
+            lines += ["", "⚠️ A tener en cuenta:"]
+            lines += [f"  - {w}" for w in result["build_warnings"]]
+
         lines.append("")
         lines.append("📊 Puntuación de intenciones:")
         for intent, score in result.get("score_breakdown", {}).items():
@@ -2088,208 +1365,43 @@ SOLO EL JSON, sin explicaciones ni texto adicional.
         lines.append("=" * 70)
         return "\n".join(lines)
 
-    def _detect_cross_language_dependencies(self):
-        """
-        Detecta dependencias entre lenguajes de forma avanzada.
-
-        Casos detectados:
-        1. Python importa módulos C++ (nombres desde setup.py o archivos .cpp)
-        2. Python y JS se comunican vía APIs HTTP/WebSocket
-        3. JS ejecuta Python via child_process
-        """
-        dependencies = {
-            "python_imports_cpp": [],  # (module_name, python_file, cpp_file)
-            "js_python_http": [],  # (js_file, python_file, endpoint)
-            "js_python_childprocess": [],  # (js_file, python_script)
-            "python_js_http": [],  # (python_file, js_file, endpoint)
-        }
-
-        # ── 1. Detectar módulos C++ exportados ──
-        cpp_modules = self._detect_cpp_modules()
-
-        # ── 2. Buscar imports en Python ──
-        for entry in self.summary["source_files"]:
-            if entry["language"] == "python":
-                content = entry.get("content", "")
-                # Buscar imports de módulos que coincidan con cpp_modules
-                import re
-
-                imports = re.findall(r"^(?:from|import)\s+([\w.]+)", content, re.MULTILINE)
-                for imp in imports:
-                    module_name = imp.split(".")[0]
-                    if module_name in cpp_modules:
-                        dependencies["python_imports_cpp"].append(
-                            {
-                                "module": module_name,
-                                "python_file": entry["rel_path"],
-                                "cpp_file": cpp_modules[module_name],
-                            }
-                        )
-
-                # ── 3. Detectar si Python expone una API HTTP ──
-                if "Flask" in content or "FastAPI" in content or "Django" in content:
-                    endpoints = self._extract_http_endpoints(content)
-                    if endpoints:
-                        # Guardar para luego buscar coincidencias en JS
-                        self.summary["python_http_endpoints"] = endpoints
-
-                # ── 4. Detectar si Python usa child_process o subprocess ──
-                if "subprocess" in content or "os.system" in content:
-                    dependencies["python_executes_external"].append(entry["rel_path"])
-
-        # ── 5. Detectar en JavaScript ──
-        for entry in self.summary["source_files"]:
-            if entry["language"] in ("javascript", "typescript"):
-                content = entry.get("content", "")
-
-                # ── 6. Detectar child_process en JS ──
-                if "child_process" in content or "spawn" in content or "exec" in content:
-                    # Buscar qué archivo Python se ejecuta
-                    matches = re.findall(r'["\'](.*\.py)["\']', content)
-                    for py_file in matches:
-                        dependencies["js_python_childprocess"].append(
-                            {"js_file": entry["rel_path"], "python_script": py_file}
-                        )
-
-                # ── 7. Detectar peticiones HTTP a endpoints Python ──
-                if hasattr(self.summary, "python_http_endpoints"):
-                    for endpoint in self.summary["python_http_endpoints"]:
-                        if endpoint in content:
-                            dependencies["js_python_http"].append(
-                                {
-                                    "js_file": entry["rel_path"],
-                                    "python_file": self._find_python_file_for_endpoint(endpoint),
-                                    "endpoint": endpoint,
-                                }
-                            )
-
-        self.summary["cross_dependencies"] = dependencies
-
-    def _detect_cpp_modules(self) -> Dict[str, str]:
-        """
-        Detecta módulos C++ que serán exportados a Python.
-        Busca en setup.py, pyproject.toml y archivos .cpp con pybind11.
-        """
-        modules = {}
-
-        # Buscar en setup.py
-        for entry in self.summary["config_files"]:
-            if entry["name"] == "setup.py":
-                content = entry.get("content", "")
-                # Buscar Extension(name=...)
-                import re
-
-                matches = re.findall(r"Extension\s*\(\s*['\"]([^'\"]+)['\"]", content)
-                for match in matches:
-                    module_name = match.split(".")[-1]
-                    # Buscar el archivo .cpp asociado
-                    cpp_file = self._find_cpp_file_for_module(module_name)
-                    modules[module_name] = cpp_file
-
-        # Buscar en pyproject.toml (con scikit-build)
-        for entry in self.summary["config_files"]:
-            if entry["name"] == "pyproject.toml":
-                content = entry.get("content", "")
-                # Buscar módulos definidos en [tool.setuptools.packages]
-                import re
-
-                matches = re.findall(r"packages\s*=\s*\[([^\]]*)\]", content)
-                for match in matches:
-                    pkgs = re.findall(r'["\']([^"\']+)["\']', match)
-                    for pkg in pkgs:
-                        # Buscar .cpp asociado
-                        cpp_file = self._find_cpp_file_for_module(pkg)
-                        modules[pkg] = cpp_file
-
-        # Buscar en archivos .cpp con pybind11
-        for entry in self.summary["source_files"]:
-            if entry["language"] in ("c", "cpp", "c++"):
-                content = entry.get("content", "")
-                if "pybind11" in content:
-                    # Buscar PYBIND11_MODULE(módulo, m)
-                    import re
-
-                    match = re.search(r"PYBIND11_MODULE\s*\(\s*([\w_]+)", content)
-                    if match:
-                        module_name = match.group(1)
-                        modules[module_name] = entry["rel_path"]
-
-        return modules
-
-    def _find_cpp_file_for_module(self, module_name: str) -> Optional[str]:
-        """Busca un archivo .cpp que contenga el módulo."""
-        for entry in self.summary["source_files"]:
-            if entry["language"] in ("c", "cpp", "c++"):
-                if module_name in entry.get("rel_path", ""):
-                    return entry["rel_path"]
-        return None
-
-    def _extract_http_endpoints(self, content: str) -> List[str]:
-        """Extrae endpoints HTTP de un archivo Python (Flask/FastAPI)."""
-        endpoints = []
-        import re
-
-        # Flask
-        matches = re.findall(r'@app\.route\s*\(\s*["\']([^"\']+)["\']', content)
-        endpoints.extend(matches)
-
-        # FastAPI
-        matches = re.findall(
-            r'@app\.(?:get|post|put|delete|patch)\s*\(\s*["\']([^"\']+)["\']', content
-        )
-        endpoints.extend(matches)
-
-        # Django urls (simplificado)
-        matches = re.findall(r"path\s*\(\s*['\"]([^'\"]+)['\"]", content)
-        endpoints.extend(matches)
-
-        return endpoints
-
-    def _find_python_file_for_endpoint(self, endpoint: str) -> Optional[str]:
-        """Busca qué archivo Python contiene un endpoint específico."""
-        for entry in self.summary["source_files"]:
-            if entry["language"] == "python":
-                content = entry.get("content", "")
-                if endpoint in content:
-                    return entry["rel_path"]
-        return None
-
     def _detect_build_needs(self):
-        """
-        Detecta qué artefactos necesita y produce el proyecto.
-        Usa las reglas de build para inferir el orden y las dependencias.
-        """
-        from ..builder.build_rules import BuildRules
+        """Calcula qué se construye, en qué orden y qué falta, a partir del código."""
+        from ..builder.model import BuildPlanError
+        from ..builder.planner import plan_steps
+        from ..builder.project import sync
 
-        languages = list(self.summary["languages"].keys())
-        rules = BuildRules.build_order(languages, self.summary)
-
-        self.summary["build_order"] = rules
-        self.summary["build_plan"] = []
-
-        for rule_name in rules:
-            rule = BuildRules.get_rule(rule_name)
-            if rule:
-                # Verificar si los archivos fuente coinciden con las extensiones de entrada
-                has_inputs = False
-                for f in self.summary["files"]:
-                    # Obtener el nombre del archivo (puede estar en 'path', 'rel_path' o 'name')
-                    file_name = f.get("path") or f.get("rel_path") or f.get("name", "")
-                    for ext in rule.input_extensions:
-                        if file_name.endswith(ext):
-                            has_inputs = True
-                            break
-                    if has_inputs:
-                        break
-
-                if has_inputs or rule.produces:
-                    self.summary["build_plan"].append(
-                        {
-                            "name": rule.name,
-                            "language": rule.language,
-                            "description": rule.description,
-                            "produces": [a.value for a in rule.produces],
-                            "requires": [a.value for a in rule.requires],
-                            "build_command": rule.build_command,
-                        }
-                    )
+        self.plan = None
+        self.summary.update(
+            {"components": [], "build_order": [], "build_plan": [], "build_warnings": []}
+        )
+        try:
+            plan, _ = sync(str(self.project_dir), self.compilador, save=False)
+            self.plan = plan
+            self.summary["components"] = [c.to_dict() for c in plan.components]
+            self.summary["build_order"] = [c.name for c in plan.components if not c.optional]
+            self.summary["build_warnings"] = list(plan.warnings)
+            steps = plan_steps(
+                plan.root,
+                plan.components,
+                plan.output_dir,
+                self.compilador.get_jobs(),
+                (),
+                plan.files,
+            )
+        except (BuildPlanError, ValueError) as e:
+            log.error(f"[ProjectAnalyzer] {e}")
+            self.summary["build_warnings"].append(str(e))
+            return
+        self.summary["build_plan"] = [
+            {
+                "name": s.name,
+                "component": s.component,
+                "language": s.language,
+                "description": s.description,
+                "build_command": " ".join(s.command),
+                "depends_on": s.depends_on,
+                "produces": s.outputs,
+            }
+            for s in steps
+        ]

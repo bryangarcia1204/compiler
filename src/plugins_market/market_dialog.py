@@ -274,7 +274,7 @@ STRATEGY_CLASS = MiPluginStrategy
                 status = status_map.get(plugin.status, "❓ Desconocido")
 
             item = QListWidgetItem(f"{plugin.name} ({plugin.version}) - {status}")
-            item.setData(Qt.UserRole, plugin.id)
+            item.setData(Qt.ItemDataRole.UserRole, plugin.id)
             self.installed_list.addItem(item)
 
         # Mostrar plugins cargados que no están en el registro
@@ -282,7 +282,7 @@ STRATEGY_CLASS = MiPluginStrategy
         for plugin_id in loaded_ids:
             if not self.manager.registry.is_installed(plugin_id):
                 item = QListWidgetItem(f"{plugin_id} (cargado automáticamente) - ✅ Activado")
-                item.setData(Qt.UserRole, plugin_id)
+                item.setData(Qt.ItemDataRole.UserRole, plugin_id)
                 self.installed_list.addItem(item)
 
     def _install_plugin(self, plugin_id: str, version: Optional[str] = None):
@@ -320,7 +320,7 @@ STRATEGY_CLASS = MiPluginStrategy
             if not item:
                 QMessageBox.warning(self, "Error", "Selecciona un plugin para desinstalar.")
                 return
-            plugin_id = item.data(Qt.UserRole)
+            plugin_id = item.data(Qt.ItemDataRole.UserRole)
 
         reply = QMessageBox.question(
             self,
@@ -344,7 +344,7 @@ STRATEGY_CLASS = MiPluginStrategy
             QMessageBox.warning(self, "Error", "Selecciona un plugin.")
             return
 
-        plugin_id = item.data(Qt.UserRole)
+        plugin_id = item.data(Qt.ItemDataRole.UserRole)
         plugin = self.manager.registry.get_plugin(plugin_id)
         if not plugin:
             return
@@ -360,7 +360,7 @@ STRATEGY_CLASS = MiPluginStrategy
 
     def _show_plugin_info(self, item):
         """Muestra información de un plugin instalado."""
-        plugin_id = item.data(Qt.UserRole)
+        plugin_id = item.data(Qt.ItemDataRole.UserRole)
         plugin = self.manager.registry.get_plugin(plugin_id)
         if not plugin:
             return

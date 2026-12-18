@@ -9,7 +9,7 @@ import copy
 import hashlib
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 from watchdog.events import FileSystemEventHandler
@@ -27,34 +27,47 @@ class CompiladorConfig:
     """
 
     CONFIG_FILENAME = ".compilador"
-    DEFAULT_CONFIG = {
-        "version": 1.0,
+    DEFAULT_CONFIG: Dict[str, Any] = {
+        "version": 2,
         "project": {
             "name": "",
             "description": "",
             "type": "application",  # application | library | extension | web | cli
         },
-        "languages": [],  # Lista de lenguajes detectados
-        "dependencies": {},  # Dependencias por lenguaje
-        "targets": [{"name": "default", "description": "Compilación por defecto", "steps": []}],
-        "cross_compilation": {},  # Targets de compilación cruzada
+        "languages": [],  # Lenguajes detectados
+        "dependencies": {},  # Dependencias externas por lenguaje
+        "build": {
+            "default_target": "default",
+            "output_dir": "dist",
+            "jobs": 0,  # 0: según núcleos y memoria
+            "clean_before_build": False,
+        },
+        "components": [],  # Qué se construye (lo rellena el análisis)
+        "targets": [
+            {
+                "name": "default",
+                "description": "Compilación por defecto",
+                "components": "all",
+                "steps": [],
+            }
+        ],
         "env": {},  # Variables de entorno
         "ignore": ["__pycache__/", "*.pyc", "dist/", "build/", "target/", "node_modules/"],
-        "analyzer": {
-            "max_file_size": 1048576,  # 1MB
-            "include_patterns": [],
-            "exclude_patterns": [],
-        },
         "ai": {"enabled": False, "provider": "plataformia", "model": "agent-xs", "api_key": ""},
-        "build": {"default_target": "default", "output_dir": "dist", "clean_before_build": False},
-        "main_files": [],  # Archivos principales detectados
-        "evidence": [],  # Evidencia recopilada por el analizador
-        "score_breakdown": {},  # Puntuación de intenciones
-        "suggested_config_files": [],  # Archivos de configuración sugeridos
-        "suggested_build_architecture": "",  # Arquitectura de build sugerida
-        "build_plan": [],  # Plan de construcción generado
-        "tools": {},  # Herramientas detectadas por CompilerDetector
+        "generated": {},  # Huella de lo generado, para respetar lo que se edite
     }
+    HEADER = """\
+# Configuración de compilación. Puedes editar lo que quieras: lo que cambies se conserva
+# y el resto se actualiza al analizar el proyecto.
+#
+# components  qué se construye. Los de C/C++ llevan sources, include_dirs, cflags, cxxflags
+#             y ldflags; los demás, commands. Con optional: true solo se construyen si se piden.
+#             depends_on indica lo que debe estar construido antes.
+#             En commands: {python} {project_dir} {output_dir} {build_dir} {jobs} {name} {sources}
+# targets     components: "all" o una lista de nombres. steps: comandos propios, cada uno con
+#             name, command y, si hace falta, cwd, depends_on, inputs y outputs.
+# generated   no lo edites: sirve para saber qué has cambiado tú.
+"""
 
     def __init__(self, project_dir: str, auto_create: bool = True):
         """
@@ -70,7 +83,8 @@ class CompiladorConfig:
         self._hash: str = ""
         self._loaded = False
         self._observer = None
-        self._callbacks = []
+        self._callbacks: List[Callable[[Dict[str, Any]], None]] = []
+        self.load_error: str = ""  # por qué no se pudo leer el archivo
 
         # Cargar o crear configuración
         self._load_or_create(auto_create)
@@ -97,13 +111,19 @@ class CompiladorConfig:
                 content = f.read()
                 self._hash = hashlib.md5(content.encode()).hexdigest()
                 self.config = yaml.safe_load(content) or {}
+                if not isinstance(self.config, dict):
+                    self.config = {}
+                    raise ValueError("el contenido no es un mapa de claves YAML")
                 self._loaded = True
+                self.load_error = ""
                 log.debug(f"[CompiladorConfig] Configuración cargada desde {self.config_path}")
                 return self.config
         except yaml.YAMLError as e:
+            self.load_error = str(e)
             log.error(f"[CompiladorConfig] Error parseando YAML: {e}")
             return self.config
         except Exception as e:
+            self.load_error = str(e)
             log.error(f"[CompiladorConfig] Error cargando configuración: {e}")
             return self.config
 
@@ -116,9 +136,18 @@ class CompiladorConfig:
 
     def save(self) -> bool:
         """Guarda la configuración en el archivo .compilador"""
+        if self.load_error:
+            # Hay un archivo con un error de escritura: no pisar el trabajo del usuario
+            log.error(f"[CompiladorConfig] No se guarda: {self.load_error}")
+            return False
         try:
-            content = yaml.dump(
-                self.config, default_flow_style=False, indent=2, allow_unicode=True, sort_keys=False
+            content = self.HEADER + yaml.dump(
+                self.config,
+                default_flow_style=False,
+                indent=2,
+                allow_unicode=True,
+                sort_keys=False,
+                width=1000,
             )
             with open(self.config_path, "w", encoding="utf-8") as f:
                 f.write(content)
@@ -339,7 +368,8 @@ class CompiladorConfig:
         for target in targets:
             if target.get("name") == default_target:
                 for step in target.get("steps", []):
-                    if step.get("language") == language:
+                    names = {"cpp", "c++"} if language in ("cpp", "c++") else {language}
+                    if step.get("language") in names:
                         command = step.get("command")
                         # "auto" significa que decide la herramienta, no es un comando
                         return None if command == "auto" else command
@@ -359,8 +389,15 @@ class CompiladorConfig:
                 return target.get("steps", [])
         return []
 
-    def should_build_parallel(self) -> bool:
-        return self.get("build.parallel", False)
+    def get_jobs(self) -> int:
+        """Tareas a la vez (0: automático)"""
+        jobs = self.get("build.jobs", 0)
+        return jobs if isinstance(jobs, int) and jobs > 0 else 0
+
+    def get_target(self, name: str = "") -> Optional[Dict]:
+        """Target por nombre, o el de por defecto"""
+        name = name or self.get_default_target()
+        return next((t for t in self.get("targets", []) if t.get("name") == name), None)
 
     def get_cross_compilation_targets(self) -> Dict:
         return self.get("cross_compilation", {})

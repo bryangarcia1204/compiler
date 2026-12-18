@@ -13,6 +13,7 @@ from src.detector.language_detector import LanguageDetector
 from src.utils.error_parser import ErrorParser
 from src.utils.argument_suggester import ArgumentSuggester
 from src.utils.output_types import OUTPUT_TYPE_MAP
+from src.utils.platform_info import python_command
 
 
 class TestCompilerDetector(unittest.TestCase):
@@ -310,8 +311,8 @@ class TestCompilationEngine(unittest.TestCase):
             'main.py', tool, output_type=None
         )
         self.assertIsNotNone(cmd)
-        self.assertEqual(cmd[0], 'python')
-        self.assertEqual(cmd[1], 'main.py')
+        # El lanzador de Python 3 de este sistema (python3, py -3...), no 'python' a ciegas
+        self.assertEqual(cmd, [*python_command(), 'main.py'])
 
     def test_build_command_for_compiler_fallback(self):
         """Prueba el fallback para compiladores."""
